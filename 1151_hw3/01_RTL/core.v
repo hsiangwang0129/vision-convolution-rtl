@@ -42,6 +42,65 @@ module core (                       //Don't modify interface
 	reg read_pending;
 	reg [11:0] read_tag;
 	reg read_finished;
+	reg start_valid;
+	reg [11:0] start_addr;
+	reg [10:0] start_window;
+	reg k_symbol_valid;
+	reg [10:0] k_symbol;
+	reg [3:0] k_count;
+	reg k_collecting;
+	reg [7:0] k_value;
+	reg k_value_valid;
+	reg w_symbol_valid;
+	reg [10:0] w_symbol;
+	reg [3:0] w_count;
+	reg w_collecting;
+	reg [7:0] w_value;
+	reg w_value_valid;
+	reg [12:0] stop_symbol;
+	reg stop_symbol_valid;
+	reg [3:0] stop_count;
+	reg stop_collecting;
+	reg stop_match;
+	reg stop_check_valid;
+	reg [45:0] barcode_window;
+	wire [45:0] barcode_next;
+	reg [45:0] candidate_bits;
+	reg [11:0] candidate_addr;
+	reg candidate_valid;
+	reg barcode_verified;
+	reg [45:0] verified_bits;
+	reg [11:0] verified_addr;
+
+	reg [2:0] candidate_mode, track_mode;
+	reg [4:0] track_col;
+	reg [5:0] track_row;
+	reg [3:0] track_count;
+	reg height_found;
+	reg config_sent;
+	wire scan_done;
+	assign scan_done = read_finished && !read_pending &&
+					   !pixel_valid && !candidate_valid;
+
+	always @* begin
+		candidate_mode = 3'd0;
+		case (candidate_bits[34:13])
+			{11'b10010011000, 11'b10010001100}: candidate_mode = 3'd1;
+			{11'b10010011000, 11'b10001100100}: candidate_mode = 3'd2;
+			{11'b10010001100, 11'b10010001100}: candidate_mode = 3'd3;
+			{11'b10010001100, 11'b10001100100}: candidate_mode = 3'd4;
+			{11'b10001001100, 11'b10010001100}: candidate_mode = 3'd5;
+			{11'b10001001100, 11'b10001100100}: candidate_mode = 3'd6;
+			default: candidate_mode = 3'd0;
+		endcase
+	end
+
+	wire [5:0] candidate_col;
+	wire [5:0] candidate_row;
+	assign candidate_col = candidate_addr[5:0];
+	assign candidate_row = candidate_addr[11:6];
+
+	assign barcode_next = {barcode_window[44:0], pixel_lsb};
 
 	assign sram_cen = !(i_rst_n && (word_pending || image_loaded));
 	assign sram_wen = !(i_rst_n && word_pending);
@@ -86,19 +145,6 @@ module core (                       //Don't modify interface
     always @(posedge i_clk or negedge i_rst_n) begin
         if (!i_rst_n) begin
             o_in_ready <= 1'b0;
-            o_out_data1 <= 8'b0;
-            o_out_data2 <= 8'b0;
-            o_out_data3 <= 8'b0;
-            o_out_data4 <= 8'b0;
-            o_out_addr1 <= 12'b0;
-            o_out_addr2 <= 12'b0;
-            o_out_addr3 <= 12'b0;
-            o_out_addr4 <= 12'b0;
-            o_out_valid1 <= 1'b0;
-            o_out_valid2 <= 1'b0;
-            o_out_valid3 <= 1'b0;
-            o_out_valid4 <= 1'b0;
-            o_exe_finish <= 1'b0;
 			word_buf <= 32'b0;
 			word_pending <= 1'b0;
 			byte_sel <= 2'd0;
@@ -137,4 +183,288 @@ module core (                       //Don't modify interface
 			end
         end
     end
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			start_window <= 11'b0;
+			start_valid <= 1'b0;
+			start_addr <= 12'd0;
+		end else begin
+			start_valid <= 1'b0;
+
+			if (pixel_valid) begin
+				if (pixel_addr[5:0] == 6'd0)
+					start_window <= {10'b0, pixel_lsb};
+				else
+					start_window <= {start_window[9:0], pixel_lsb};
+
+				if ((pixel_addr[5:0] >= 6'd10) &&
+					({start_window[9:0], pixel_lsb} ==
+					 11'b11010011100)) begin
+					start_valid <= 1'b1;
+					start_addr <= pixel_addr - 12'd10;
+				end
+			end
+		end
+	end
+ 
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			k_symbol_valid <= 1'b0;
+			k_symbol <= 11'b0;
+			k_count <= 4'b0;
+			k_collecting <= 1'b0;
+		end else begin
+			k_symbol_valid <= 1'b0;
+
+			if (pixel_valid) begin
+				if (pixel_addr[5:0] == 6'd0) begin
+					k_collecting <= 1'b0;
+					k_count <= 4'd0;
+				end else if(!k_count && start_valid) begin
+					k_count <= 4'b1;
+					k_collecting <= 1'b1;
+					k_symbol <= {k_symbol[9:0], pixel_lsb};
+				end else if(k_collecting) begin
+					k_symbol <= {k_symbol[9:0], pixel_lsb};
+
+					if(k_count == 4'd10) begin
+						k_symbol_valid <= 1'b1;
+						k_collecting <= 1'b0;
+						k_count <= 4'b0;
+					end else begin
+						k_count <= k_count + 1;
+					end
+				end
+			end
+		end
+	end
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			k_value <= 8'd0;
+			k_value_valid <= 1'b0;
+		end else begin
+			k_value_valid <= 1'b0;
+
+			if (k_symbol_valid) begin
+				case (k_symbol)
+					11'b10010011000: begin
+						k_value <= 8'd3;
+						k_value_valid <= 1'b1;
+					end
+					11'b10010001100: begin
+						k_value <= 8'd4;
+						k_value_valid <= 1'b1;
+					end
+					11'b10001001100: begin
+						k_value <= 8'd5;
+						k_value_valid <= 1'b1;
+					end
+					default: begin
+						k_value <= 8'd0;
+						k_value_valid <= 1'b1;
+					end
+				endcase
+			end
+		end
+	end
+
+	// W starts on K symbol completion; waiting for k_value_valid skips its first bit.
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			w_symbol_valid <= 1'b0;
+			w_symbol <= 11'b0;
+			w_count <= 4'd0;
+			w_collecting <= 1'b0;
+		end else begin
+			w_symbol_valid <= 1'b0;
+
+			if (pixel_valid) begin
+				if (pixel_addr[5:0] == 6'd0) begin
+					w_collecting <= 1'b0;
+					w_count <= 4'd0;
+				end else if (!w_count && k_symbol_valid) begin
+					w_count <= 4'd1;
+					w_collecting <= 1'b1;
+					w_symbol <= {10'b0, pixel_lsb};
+				end else if (w_collecting) begin
+					w_symbol <= {w_symbol[9:0], pixel_lsb};
+					if (w_count == 4'd10) begin
+						w_symbol_valid <= 1'b1;
+						w_collecting <= 1'b0;
+						w_count <= 4'd0;
+					end else begin
+						w_count <= w_count + 4'd1;
+					end
+				end
+			end
+		end
+	end
+
+	// W accepts only 04/08; valid reports completion, not configuration legality.
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			w_value <= 8'd0;
+			w_value_valid <= 1'b0;
+		end else begin
+			w_value_valid <= 1'b0;
+			if (w_symbol_valid) begin
+				w_value_valid <= 1'b1;
+				case (w_symbol)
+					11'b10010001100: w_value <= 8'd4;
+					11'b10001100100: w_value <= 8'd8;
+					default: w_value <= 8'd0;
+				endcase
+			end
+		end
+	end
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			stop_symbol <= 13'b0;
+			stop_symbol_valid <= 1'b0;
+			stop_count <= 4'd0;
+			stop_collecting <= 1'b0;
+		end else begin
+			stop_symbol_valid <= 1'b0;
+			if (pixel_valid) begin
+				if (pixel_addr[5:0] == 6'd0) begin
+					stop_collecting <= 1'b0;
+					stop_count <= 4'd0;
+				end else if (!stop_count && w_symbol_valid) begin
+					stop_symbol <= {12'b0, pixel_lsb};
+					stop_count <= 4'd1;
+					stop_collecting <= 1'b1;
+				end else if (stop_collecting) begin
+					stop_symbol <= {stop_symbol[11:0], pixel_lsb};
+					if (stop_count == 4'd12) begin
+						stop_symbol_valid <= 1'b1;
+						stop_collecting <= 1'b0;
+						stop_count <= 4'd0;
+					end else begin
+						stop_count <= stop_count + 4'd1;
+					end
+				end
+			end
+		end
+	end
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			stop_match <= 1'b0;
+			stop_check_valid <= 1'b0;
+		end else begin
+			stop_check_valid <= 1'b0;
+			if (stop_symbol_valid) begin
+				stop_match <= (stop_symbol == 13'b1100011101011);
+				stop_check_valid <= 1'b1;
+			end
+		end
+	end
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			barcode_window <= 46'd0;
+			candidate_bits <= 46'd0;
+			candidate_addr <= 12'd0;
+			candidate_valid <= 1'b0;
+		end else begin
+			candidate_valid <= 1'b0;
+
+			if (pixel_valid) begin
+
+				if (pixel_addr[5:0] == 6'd0)
+					barcode_window <= {45'd0, pixel_lsb};
+				else
+					barcode_window <= barcode_next;
+
+				if ((pixel_addr[5:0] >= 6'd45) &&
+					(barcode_next[45:35] == 11'b11010011100) &&
+					(barcode_next[12:0] == 13'b1100011101011)) begin
+					candidate_bits <= barcode_next;
+					candidate_addr <= pixel_addr - 12'd45;
+					candidate_valid <= 1'b1;
+				end
+			end
+		end
+	end
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			barcode_verified <= 1'b0;
+			verified_bits <= 46'd0;
+			verified_addr <= 12'd0;
+			height_found <= 1'b0;
+			track_mode <= 3'd0;
+			track_col <= 5'd0;
+			track_row <= 6'd0;
+			track_count <= 4'd0;
+		end else begin
+			barcode_verified <= 1'b0;
+			if (candidate_valid && candidate_mode != 3'd0 && !height_found) begin
+				if ((track_count != 4'd0) &&
+					(candidate_mode == track_mode) &&
+					(candidate_col == track_col) &&
+					(candidate_row == track_row + 6'd1)) begin
+					track_count <= track_count + 4'd1;
+					if (track_count == 4'd9) begin
+						barcode_verified <= 1'b1;
+						verified_bits <= candidate_bits;
+						verified_addr <= candidate_addr - 12'd576;
+						height_found <= 1'b1;
+					end
+				end else begin
+					track_mode <= candidate_mode;
+					track_col <= candidate_col[4:0];
+					track_count <= 4'd1;
+				end
+				track_row <= candidate_row;
+			end
+		end
+	end
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			config_sent <= 1'b0;
+			o_out_data1 <= 8'd0;
+			o_out_data2 <= 8'd0;
+			o_out_data3 <= 8'd0;
+			o_out_data4 <= 8'd0;
+			o_out_addr1 <= 12'd0;
+			o_out_addr2 <= 12'd0;
+			o_out_addr3 <= 12'd0;
+			o_out_addr4 <= 12'd0;
+			o_out_valid1 <= 1'b0;
+			o_out_valid2 <= 1'b0;
+			o_out_valid3 <= 1'b0;
+			o_out_valid4 <= 1'b0;
+			o_exe_finish <= 1'b0;
+		end else begin
+			o_out_valid1 <= 1'b0;
+			o_out_valid2 <= 1'b0;
+			if (!config_sent &&
+				(barcode_verified || (scan_done && !height_found))) begin
+				config_sent <= 1'b1;
+				o_out_valid1 <= 1'b1;
+				o_out_valid2 <= 1'b1;
+				if (barcode_verified) begin
+					case (track_mode)
+						3'd1: {o_out_data1, o_out_data2} <= {8'd3, 8'd4};
+						3'd2: {o_out_data1, o_out_data2} <= {8'd3, 8'd8};
+						3'd3: {o_out_data1, o_out_data2} <= {8'd4, 8'd4};
+						3'd4: {o_out_data1, o_out_data2} <= {8'd4, 8'd8};
+						3'd5: {o_out_data1, o_out_data2} <= {8'd5, 8'd4};
+						3'd6: {o_out_data1, o_out_data2} <= {8'd5, 8'd8};
+						default: {o_out_data1, o_out_data2} <= 16'd0;
+					endcase
+				end else begin
+					o_out_data1 <= 8'd0;
+					o_out_data2 <= 8'd0;
+					o_exe_finish <= 1'b1;
+				end
+			end
+		end
+	end
+
 endmodule

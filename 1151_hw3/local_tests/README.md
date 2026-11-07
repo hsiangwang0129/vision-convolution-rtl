@@ -1,6 +1,42 @@
-# SRAM 測試操作筆記
+# 本地 RTL 測試操作筆記
 
-## 目前測試範圍
+## 最新驗證狀態（2026-11-08）
+
+Phase 03 RTL 功能驗證完成；權重接收與卷積尚未實作。本機使用 Icarus Verilog，不含 gate netlist 或 SDF 時序驗證。
+
+| 頂層 module | 測試檔案 | 驗證範圍與結果 |
+| --- | --- | --- |
+| `loader_tb` | [test_loader.v](test_loader.v) | 非同步 reset、輸入握手、4096-byte SRAM 寫入／讀回、pixel LSB 管線，PASS |
+| `barcode_start_tb` | [test_barcode_start.v](test_barcode_start.v) | Start/K/W/Stop、六個 raw candidate、單拍 valid 與資料保持，PASS |
+| `barcode_height_tb` | [test_barcode_start.v](test_barcode_start.v) | 六種模式、連續 10 列及外部配置，22 個案例 PASS |
+| `public_config_tb` | [test_barcode_start.v](test_barcode_start.v) 加官方 TB | 公開 tb1～tb6 配置專用 Wrapper，六組 PASS；不驗收卷積 |
+| `testbed` + `tb0` define | [官方 testbench.v](../00_TESTBED/testbench.v) | 完整非法配置流程，`Total SPEC Error: 0`；不使用 Wrapper |
+
+Wrapper 是包住官方 `testbed` 的測試 module，不是模擬器，也不會強迫 RTL 輸出答案。它沿用官方影像與配置比對，再監看到掃描結束，確認不重複輸出、valid 只有一拍且合法時 finish=0，最後主動結束模擬。
+
+完整測試內容與公開案例命令見 [Phase 03 筆記](../../markdown/phase_03_barcode_decoding.md)。以下 SRAM smoke 記錄保留為最初的開發歷程，不代表目前整體只測了 SRAM 啟動。
+
+## 本地功能回歸命令
+
+在 `1151_hw3` 目錄執行，產物放在 `/tmp`，不提交模擬產物。
+
+```sh
+iverilog -g2012 -Wall -s loader_tb -o /tmp/test_loader.vvp \
+  local_tests/test_loader.v 01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_loader.vvp
+
+iverilog -g2012 -Wall -s barcode_start_tb -o /tmp/test_barcode_start.vvp \
+  local_tests/test_barcode_start.v 01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_barcode_start.vvp
+
+iverilog -g2012 -Wall -s barcode_height_tb -o /tmp/test_barcode_height.vvp \
+  local_tests/test_barcode_start.v 01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_barcode_height.vvp
+```
+
+需以 `-s` 選擇 top，不能同時啟動檔案內所有 TB。`public_config_tb` 僅用於合法的 tb1～tb6；tb0 應選官方 `testbed` 完整執行。
+
+## 早期 SRAM smoke 測試範圍
 
 `test_sram.v` 是獨立的 SRAM testbench，頂層 module 名稱為 `test_sram`。
 

@@ -4,6 +4,8 @@
 
 本階段對應 [開發計畫](plan.md) 的「階段 2：輸入握手與 SRAM 讀回」，是後續 Barcode decoding 的基礎。
 
+本文件保留 Phase 02 的設計與測試紀錄。2026-11-08 最新狀態已完成 Phase 03 RTL 條碼辨識與配置輸出，詳見 [Phase 03 筆記](phase_03_barcode_decoding.md)；權重、卷積及 gate／SDF 仍未驗證。
+
 目前的資料流分成兩段：
 
 1. 載入影像：TB → `i_in_data` → `word_buf` → SRAM，執行寫入。
@@ -102,12 +104,12 @@ PASS: 4096 aligned pixel LSBs; no early or repeated valid
 
 `tb0` 是測試案例名稱；`STAGE 1: BARCODE DECODING` 是官方 TB 的驗證階段名稱。它們不等於我們開發計畫中的 Phase 02。
 
-要讓官方 `tb0` 通過，還需要辨識影像中的條碼並判定非法配置，讓 data1、data2 輸出 0，data3、data4 也為 0；valid1、valid2 同步有效一拍，valid3、valid4 保持 0，之後依規格結束並拉起 finish。只有把影像存入及讀出 SRAM，尚不足以通過 `tb0`。
+Phase 02 完成時，要讓官方 `tb0` 通過，還缺少完整條碼搜尋及無合法結果的處理：讓 data1、data2 輸出 0，data3、data4 也為 0；valid1、valid2 同步有效一拍，valid3、valid4 保持 0，最後拉起 finish。只有把影像存入及讀出 SRAM，尚不足以通過 `tb0`。這些功能現已於 Phase 03 完成，官方 `tb0` RTL 模擬通過。
 
-因此目前進度應描述為：「影像載入與 SRAM 讀回已驗證，準備進入 Barcode decoding」，不是「非法配置解碼已完成」。
+因此 Phase 02 當時的進度是：「影像載入與 SRAM 讀回已驗證，準備進入 Barcode decoding」。目前則是「Phase 03 RTL 功能驗證完成」，仍不能宣告 gate-level 通過。
 
-## 下一個小步驟
+## 後續進度
 
-先整理 Phase 02 變更，執行 commit、push 並開 PR；這是使用者指定的階段完成提醒，不自動執行 Git 提交或推送。
+Phase 02 已整合至 `main`，Phase 03 的 Start C、符號收集、完整候選、高度驗證與外部配置也已完成。
 
-接著进入 Phase 03：使用已對齊的像素最低位元資料流，先做 Start C 圖樣搜尋，再逐步加入配置解碼與非法案例。內部像素訊號不使用作業外部的 `o_out_valid` ports。
+目前先在 `main` 整理 commit／push，不另開 branch 或 PR，Git 操作由使用者執行。下一個開發步驟為 Phase 04 權重接收；內部像素訊號仍不使用作業外部的 `o_out_valid` ports。

@@ -14,6 +14,8 @@
 
 以上是初次檢閱的紀錄，不代表後續開發後的最新結果。每個階段完成時，應更新下方進度及驗證紀錄。
 
+最新狀態（2026-11-08）：Phase 02／03 RTL 功能完成，本地回歸、官方 tb0 完整流程及公開 tb1～tb6 配置階段均通過。尚未接收權重或執行卷積，也未驗證合成、gate／SDF 或效能。目前在 `main` 整理 commit／push，不另開 branch 或 PR；Git 寫入操作由使用者執行。
+
 ## 2. 作業目標與流程
 
 實作一顆可以合成的單通道卷積硬體引擎，不只是算出答案的行為模型。
@@ -85,7 +87,7 @@
 | 0. 驗證起點 | 建立獨立的開發用 testbench，保留官方版本 | 先檢查 reset 所有輸出為零；空骨架應明確 FAIL，不能只等 timeout |
 | 1. Reset／控制 | 非同步 reset、posedge 更新輸出、基本狀態機 | Reset 不對齊時脈；解除後無 X/Z，尚未處理資料時不得亂輸出 |
 | 2. 輸入／SRAM | 四個 byte 的順序、ready、寫入地址、同步讀取延遲 | 用容易辨識的資料讀回比對；測連續輸入、valid 空拍、backpressure、首尾地址 |
-| 3. 條碼辨識 | Start C＋兩個資料 symbol＋Stop，共 46 bits；不能跨列誤判 | 人造影像測左右上下邊界、不同 byte 對齊、六種配置及非法配置，再跑公開資料 |
+| 3. 條碼辨識 | Start C＋兩個資料 symbol＋Stop，共 46 bits；同欄位、完整圖樣連續 10 列，不跨列誤判 | 人造影像測左右上下邊界、不同 byte 對齊、六種配置及非法配置，再跑公開資料的配置階段 |
 | 4. 配置／權重 | 一拍配置輸出、合法／非法分流、接收 3/4/7 筆權重 | Invalid 不收權重、不輸出卷積；valid 檢查權重順序、signed 解讀及尾端無效 byte |
 | 5. 算術單元 | 先驗證單次乘加、累加位寬、rounding、clamp | 測正負權重、零、半整數、飽和及極值；用 TB reference 計算，不依賴公開 golden |
 | 6. 完整卷積 | 地址產生、K=4 padding、SRAM 延遲與控制配合 | 先測單點／單列，再測整張；用 impulse、常數圖、非對稱 kernel 辨別方向與 padding |
@@ -152,10 +154,10 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 ## 9. 進度與驗證紀錄
 
 - [ ] 階段 0：建立開發 TB，重現 reset 測試失敗。
-- [ ] 階段 1：Reset／idle smoke test 通過。
+- [x] 階段 1：Reset／idle smoke test 通過。
 - [x] 階段 2：輸入握手與 SRAM 讀回測試通過。
-- [ ] 階段 3：條碼位置、配置及非法案例測試通過。
-- [ ] 階段 4：配置輸出與權重載入測試通過。
+- [x] 階段 3：條碼位置、配置及非法案例測試通過。
+- [ ] 階段 4：配置輸出與權重載入測試通過（配置已於階段 3 完成，權重尚未）。
 - [ ] 階段 5：算術單元 reference 比對通過。
 - [ ] 階段 6：完整卷積的 directed tests 通過。
 - [ ] 階段 7：官方及自製整機回歸通過。
@@ -167,5 +169,15 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 
 - 本機 `loader_tb` 在 92207 ns 正常結束：完整載入與讀回 4096 個像素，並驗證 4096 筆內部像素地址／LSB 對齊、valid 時序與最後停止。
 - 詳細說明與驗證命令見 [Phase 02 筆記](phase_02_image_loading_and_sram_readback.md)。
-- 尚未完成條碼解碼、官方 `tb0`、合成及 gate-level timing。
-- 版本控制待辦：整理變更、commit、push、開 Phase 02 PR；由使用者執行，不自動提交或推送。
+- Phase 02 完成當時尚未完成條碼解碼及官方 `tb0`；後續結果見下方 Phase 03 紀錄。合成及 gate-level timing 仍未驗證。
+- Phase 02 已整合至 `main`；目前改為直接在 `main` 整理 commit／push，不另開 branch 或 PR。
+
+### Phase 03 完成紀錄（2026-11-08）
+
+- 完成 46-bit 單列候選、六種合法模式篩選、單組連續 10 列追蹤及單次外部 K/W 配置輸出。
+- 搜尋結束會等像素／候選管線處理完；沒有合法結果時輸出 K/W=0/0 並 finish。
+- 22 個本地高度／配置案例、單列辨識及 Phase 02 loader 回歸通過。
+- 官方 `tb0` 完整 RTL 模擬通過，`Total SPEC Error: 0`。
+- 公開 `tb1`～`tb6` 的配置階段通過，包含單拍 valid、不重複輸出，以及掃描結束後不提早 finish。此結果不代表權重或卷積整機通過。
+- 詳細說明與重跑命令見 [Phase 03 筆記](phase_03_barcode_decoding.md)。
+- 下一步為 Phase 04 權重接收；合成、gate-level timing 與效能仍未驗證。使用者自行在 `main` commit／push，本次不另開 branch 或 PR。
