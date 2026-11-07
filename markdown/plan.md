@@ -153,7 +153,7 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 
 - [ ] 階段 0：建立開發 TB，重現 reset 測試失敗。
 - [ ] 階段 1：Reset／idle smoke test 通過。
-- [ ] 階段 2：輸入握手與 SRAM 讀回測試通過。
+- [x] 階段 2：輸入握手與 SRAM 讀回測試通過。
 - [ ] 階段 3：條碼位置、配置及非法案例測試通過。
 - [ ] 階段 4：配置輸出與權重載入測試通過。
 - [ ] 階段 5：算術單元 reference 比對通過。
@@ -162,3 +162,10 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 - [ ] 階段 8：合成、gate、效能評估與提交檢查完成。
 
 每個開發回合遵循：解釋硬體 → 寫測試 → 小幅實作 → 看結果／波形 → 確認通關。紀錄測試命令、結果、尚未驗證的範圍，以及下一個小步驟。
+
+### Phase 02 完成紀錄（2026-11-07）
+
+- 本機 `loader_tb` 在 92207 ns 正常結束：完整載入與讀回 4096 個像素，並驗證 4096 筆內部像素地址／LSB 對齊、valid 時序與最後停止。
+- 詳細說明與驗證命令見 [Phase 02 筆記](phase_02_image_loading_and_sram_readback.md)。
+- 尚未完成條碼解碼、官方 `tb0`、合成及 gate-level timing。
+- 版本控制待辦：整理變更、commit、push、開 Phase 02 PR；由使用者執行，不自動提交或推送。
