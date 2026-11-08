@@ -488,7 +488,8 @@ module barcode_start_tb;
     end
 endmodule
 
-module barcode_height_tb;
+module barcode_height_tb #(parameter WEIGHT_ONLY = 0, parameter DECODE_ONLY = 0,
+                          parameter CONTROL_ONLY = 0);
     localparam [10:0] START_C = 11'b11010011100;
     localparam [10:0] K_03 = 11'b10010011000;
     localparam [10:0] K_06 = 11'b10011001000;
@@ -514,6 +515,8 @@ module barcode_height_tb;
     reg expected_configuration;
     reg [15:0] expected_config_data, held_config_data;
     integer configuration_count;
+    reg [7:0] original_weights [0:24];
+    integer expected_weight_total, expected_weight_precision;
 
     core u_core (
         .i_clk(clk), .i_rst_n(rst_n),
@@ -597,6 +600,224 @@ module barcode_height_tb;
         end
     endtask
 
+    task check_weight_decode;
+        integer raw_value;
+        integer precision;
+        integer expected_integer;
+        integer decoded_integer;
+        begin
+            for (precision = 4; precision <= 8; precision = precision + 4) begin
+                for (raw_value = 0; raw_value < 256; raw_value = raw_value + 1) begin
+                    if (precision == 4) begin
+                        expected_integer = raw_value / 16;
+                        if (expected_integer >= 8) expected_integer = expected_integer - 16;
+                        expected_integer = expected_integer * 16;
+                    end else begin
+                        expected_integer = raw_value;
+                        if (expected_integer >= 128) expected_integer = expected_integer - 256;
+                    end
+                    decoded_integer = u_core.decode_weight(raw_value[7:0], precision[7:0]);
+                    if (decoded_integer !== expected_integer)
+                        $fatal(1, "W%0d byte=%02h: expected Q0.7 integer=%0d, got %0d",
+                               precision, raw_value[7:0], expected_integer, decoded_integer);
+                end
+                $display("PASS: W%0d signed decode, all 256 byte patterns", precision);
+            end
+            if (u_core.decode_weight(8'hff, 8'd0) !== 8'sd0)
+                $fatal(1, "Unsupported precision must decode to zero");
+        end
+    endtask
+
+    task check_weights;
+        input integer expected_count;
+        integer weight_index;
+        integer expected_integer;
+        integer decoded_integer;
+        reg [7:0] expected_byte;
+        begin
+            if (u_core.weight_count !== expected_count ||
+                u_core.weight_total !== expected_weight_total ||
+                u_core.weights_loaded !== (expected_count == expected_weight_total) ||
+                in_ready !== (expected_count < expected_weight_total))
+                $fatal(1, "Weight state mismatch: expected count=%0d, got count=%0d ready=%b loaded=%b",
+                       expected_count, u_core.weight_count, in_ready, u_core.weights_loaded);
+            for (weight_index = 0; weight_index < 25; weight_index = weight_index + 1) begin
+                expected_byte = weight_index < expected_count ?
+                                17 * (weight_index + 1) : original_weights[weight_index];
+                if (weight_index < expected_count && expected_weight_precision == 4)
+                    expected_byte = expected_byte & 8'hf0;
+                if (u_core.weight_mem[weight_index] !== expected_byte)
+                    $fatal(1, "Weight[%0d]: expected %02h, got %02h",
+                           weight_index, expected_byte, u_core.weight_mem[weight_index]);
+                if (weight_index < expected_count) begin
+                    expected_integer = expected_byte;
+                    if (expected_integer >= 128) expected_integer = expected_integer - 256;
+                    decoded_integer = u_core.decode_weight(u_core.weight_mem[weight_index],
+                                                           u_core.o_out_data2);
+                    if (decoded_integer !== expected_integer)
+                        $fatal(1, "Received weight[%0d]: signed decode expected %0d, got %0d",
+                               weight_index, expected_integer, decoded_integer);
+                end
+            end
+            if (u_core.sram_wen !== 1'b1 || u_core.o_exe_finish !== 1'b0 ||
+                {u_core.o_out_valid4, u_core.o_out_valid3,
+                 u_core.o_out_valid2, u_core.o_out_valid1} !== 4'b0000)
+                $fatal(1, "Weight reception must not write image SRAM, emit outputs or finish");
+        end
+    endtask
+
+    task send_weight;
+        input [31:0] data;
+        input integer expected_count;
+        begin
+            @(negedge clk);
+            in_valid = 1'b1;
+            in_data = expected_weight_precision == 4 ? data & 32'hf0f0f0f0 : data;
+            @(posedge clk);
+            while (in_ready !== 1'b1) @(posedge clk);
+            #3;
+            check_weights(expected_count);
+            $display("PASS: accepted weight word %08h, count=%0d", in_data, expected_count);
+        end
+    endtask
+
+    task run_weight_case;
+        input integer kernel_size;
+        input integer precision;
+        integer weight_index;
+        integer address_index;
+        begin
+            expected_weight_total = kernel_size * kernel_size;
+            expected_weight_precision = precision;
+            for (weight_index = 0; weight_index < 25; weight_index = weight_index + 1)
+                original_weights[weight_index] = u_core.weight_mem[weight_index];
+            check_weights(0);
+            send_weight(32'h11223344, 4);
+            @(negedge clk);
+            in_valid = 1'b0;
+            in_data = 32'hdeadbeef;
+            repeat (5) begin
+                @(posedge clk);
+                #3;
+                check_weights(4);
+            end
+            send_weight(32'h55667788, 8);
+            if (kernel_size == 3) begin
+                send_weight(32'h99aabbcc, 9);
+            end else begin
+                send_weight(32'h99aabbcc, 12);
+                send_weight(32'hddeeff10, 16);
+                if (kernel_size == 5) begin
+                    send_weight(32'h21324354, 20);
+                    send_weight(32'h65768798, 24);
+                    send_weight(32'ha9aabbcc, 25);
+                end
+            end
+            @(negedge clk);
+            in_data = 32'hdeadbeef;
+            repeat (4) begin
+                @(posedge clk);
+                #3;
+                check_weights(expected_weight_total);
+            end
+            @(negedge clk);
+            in_valid = 1'b0;
+            for (address_index = 0; address_index < 4096; address_index = address_index + 1)
+                if (u_core.u_image_sram.mem[address_index] !== image[address_index])
+                    $fatal(1, "Weight input corrupted image SRAM at address %0d", address_index);
+            rst_n = 1'b0;
+            #2;
+            if ({u_core.weight_count, u_core.weights_loaded, in_ready} !== 7'd0)
+                $fatal(1, "Weight count, loaded and ready must reset asynchronously");
+            $display("PASS: K=%0d W=%0d, %0d raw/signed weights, valid gaps, ignored tail/extra data, intact image, reset",
+                     kernel_size, precision, expected_weight_total);
+        end
+    endtask
+
+    task check_interrupted_reset;
+        integer weight_index;
+        begin
+            if (u_core.weight_count !== 5'd0 || u_core.weights_loaded !== 1'b0 ||
+                in_ready !== 1'b0 || u_core.config_sent !== 1'b0 ||
+                u_core.height_found !== 1'b0 || u_core.image_loaded !== 1'b0 ||
+                u_core.sram_wen !== 1'b1)
+                $fatal(1, "Interrupted weight reception did not reset control state");
+            for (weight_index = 0; weight_index < 25; weight_index = weight_index + 1)
+                if (u_core.weight_mem[weight_index] !== original_weights[weight_index])
+                    $fatal(1, "Weight[%0d] changed during reset", weight_index);
+        end
+    endtask
+
+    task interrupt_weight_reception;
+        integer weight_index;
+        begin
+            expected_weight_total = 25;
+            expected_weight_precision = 8;
+            for (weight_index = 0; weight_index < 25; weight_index = weight_index + 1)
+                original_weights[weight_index] = u_core.weight_mem[weight_index];
+            check_weights(0);
+            send_weight(32'h11223344, 4);
+            send_weight(32'h55667788, 8);
+            send_weight(32'h99aabbcc, 12);
+            send_weight(32'hddeeff10, 16);
+            send_weight(32'h21324354, 20);
+            send_weight(32'h65768798, 24);
+            for (weight_index = 0; weight_index < 25; weight_index = weight_index + 1)
+                original_weights[weight_index] = u_core.weight_mem[weight_index];
+            in_data = 32'hdeadbeef;
+            #1;
+            rst_n = 1'b0;
+            #0.5;
+            check_interrupted_reset;
+            repeat (2) begin
+                @(posedge clk);
+                #2;
+                check_interrupted_reset;
+            end
+            @(negedge clk);
+            in_valid = 1'b0;
+            $display("PASS: async reset after 24/25 weights, pending valid blocked, stored bytes retained");
+        end
+    endtask
+
+    task check_invalid_rejection;
+        integer weight_index;
+        integer address_index;
+        integer cycle_index;
+        begin
+            for (weight_index = 0; weight_index < 25; weight_index = weight_index + 1)
+                original_weights[weight_index] = u_core.weight_mem[weight_index];
+            @(negedge clk);
+            in_valid = 1'b1;
+            for (cycle_index = 0; cycle_index < 8; cycle_index = cycle_index + 1) begin
+                in_data = 32'hdeadbeef + cycle_index;
+                @(posedge clk);
+                #3;
+                if (in_ready !== 1'b0 || u_core.weight_count !== 5'd0 ||
+                    u_core.weights_loaded !== 1'b0 || u_core.height_found !== 1'b0 ||
+                    u_core.config_sent !== 1'b1 || u_core.o_exe_finish !== 1'b1 ||
+                    u_core.sram_wen !== 1'b1)
+                    $fatal(1, "Invalid case %0d accepted input or changed completion state", case_number);
+                if ({u_core.o_out_valid4, u_core.o_out_valid3,
+                     u_core.o_out_valid2, u_core.o_out_valid1} !== 4'b0000 ||
+                    {u_core.o_out_data1, u_core.o_out_data2, u_core.o_out_data3,
+                     u_core.o_out_data4, u_core.o_out_addr1, u_core.o_out_addr2,
+                     u_core.o_out_addr3, u_core.o_out_addr4} !== 80'd0)
+                    $fatal(1, "Invalid case %0d emitted extra outputs or changed zero configuration", case_number);
+                for (weight_index = 0; weight_index < 25; weight_index = weight_index + 1)
+                    if (u_core.weight_mem[weight_index] !== original_weights[weight_index])
+                        $fatal(1, "Invalid case %0d modified weight[%0d]", case_number, weight_index);
+                @(negedge clk);
+            end
+            in_valid = 1'b0;
+            for (address_index = 0; address_index < 4096; address_index = address_index + 1)
+                if (u_core.u_image_sram.mem[address_index] !== image[address_index])
+                    $fatal(1, "Invalid case %0d modified image SRAM", case_number);
+            $display("PASS: invalid case %0d, ready=0, no weight/image writes or extra outputs, finish held",
+                     case_number);
+        end
+    endtask
+
     always @(posedge clk) begin
         expected_verified = case_active && rst_n && expect_match &&
                             (u_core.candidate_valid === 1'b1) &&
@@ -663,6 +884,84 @@ module barcode_height_tb;
         verified_count = 0;
         configuration_count = 0;
         expected_config_data = 16'd0;
+
+        if (DECODE_ONLY) begin
+            check_weight_decode;
+            $finish;
+        end
+
+        if (CONTROL_ONLY) begin
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, MODE_58);
+            run_case(29, 1'b1, 12'd128, MODE_58);
+            interrupt_weight_reception;
+
+            clear_image;
+            for (row_index = 4; row_index < 14; row_index = row_index + 1)
+                put_row(row_index, 18, MODE_34);
+            run_case(30, 1'b1, 12'd274, MODE_34);
+            run_weight_case(3, 4);
+            $display("PASS: fresh image/config and nine new W4 weights after interrupted W8 frame");
+
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, INVALID_K);
+            run_case(31, 1'b0, 12'd128, INVALID_K);
+            check_invalid_rejection;
+
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, INVALID_W);
+            run_case(32, 1'b0, 12'd128, INVALID_W);
+            check_invalid_rejection;
+
+            clear_image;
+            run_case(33, 1'b0, 12'd0, 46'd0);
+            check_invalid_rejection;
+            $display("PASS: interrupted weight reset/recovery and all invalid rejection cases");
+            $finish;
+        end
+
+        if (WEIGHT_ONLY) begin
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, MODE_38);
+            run_case(23, 1'b1, 12'd128, MODE_38);
+            run_weight_case(3, 8);
+
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, MODE_48);
+            run_case(24, 1'b1, 12'd128, MODE_48);
+            run_weight_case(4, 8);
+
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, MODE_58);
+            run_case(25, 1'b1, 12'd128, MODE_58);
+            run_weight_case(5, 8);
+
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, MODE_34);
+            run_case(26, 1'b1, 12'd128, MODE_34);
+            run_weight_case(3, 4);
+
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, MODE_44);
+            run_case(27, 1'b1, 12'd128, MODE_44);
+            run_weight_case(4, 4);
+
+            clear_image;
+            for (row_index = 2; row_index < 12; row_index = row_index + 1)
+                put_row(row_index, 0, MODE_54);
+            run_case(28, 1'b1, 12'd128, MODE_54);
+            run_weight_case(5, 4);
+            $display("PASS: all six K/W raw reception and signed decode cases");
+            $finish;
+        end
 
         clear_image;
         for (row_index = 2; row_index < 12; row_index = row_index + 1)

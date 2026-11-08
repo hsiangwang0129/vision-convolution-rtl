@@ -14,7 +14,7 @@
 
 以上是初次檢閱的紀錄，不代表後續開發後的最新結果。每個階段完成時，應更新下方進度及驗證紀錄。
 
-最新狀態（2026-11-08）：Phase 02／03 RTL 功能完成，本地回歸、官方 tb0 完整流程及公開 tb1～tb6 配置階段均通過。尚未接收權重或執行卷積，也未驗證合成、gate／SDF 或效能。目前在 `main` 整理 commit／push，不另開 branch 或 PR；Git 寫入操作由使用者執行。
+最新狀態（2026-11-08）：Phase 02／03／04 RTL 功能驗證完成。Phase 04 六種 K/W 權重接收、signed Q0.7 解讀、接收中 reset／新影像恢復及非法配置拒收均通過；官方 tb0 完整 RTL 流程重跑，`Total SPEC Error: 0`。公開 tb1～tb6 僅已驗證配置階段，不代表整機卷積通過。下一步是 Phase 05 算術單元；尚未執行卷積，也未驗證合成、gate／SDF 或效能。目前在 `main` 整理 commit／push，不另開 branch 或 PR；Git 寫入操作由使用者執行。
 
 ## 2. 作業目標與流程
 
@@ -157,7 +157,7 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 - [x] 階段 1：Reset／idle smoke test 通過。
 - [x] 階段 2：輸入握手與 SRAM 讀回測試通過。
 - [x] 階段 3：條碼位置、配置及非法案例測試通過。
-- [ ] 階段 4：配置輸出與權重載入測試通過（配置已於階段 3 完成，權重尚未）。
+- [x] 階段 4：配置輸出與權重載入測試通過（六種 K/W 接收、signed 解讀、接收中 reset／恢復及非法配置拒收通過）。
 - [ ] 階段 5：算術單元 reference 比對通過。
 - [ ] 階段 6：完整卷積的 directed tests 通過。
 - [ ] 階段 7：官方及自製整機回歸通過。
@@ -181,3 +181,37 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 - 公開 `tb1`～`tb6` 的配置階段通過，包含單拍 valid、不重複輸出，以及掃描結束後不提早 finish。此結果不代表權重或卷積整機通過。
 - 詳細說明與重跑命令見 [Phase 03 筆記](phase_03_barcode_decoding.md)。
 - 下一步為 Phase 04 權重接收；合成、gate-level timing 與效能仍未驗證。使用者自行在 `main` commit／push，本次不另開 branch 或 PR。
+
+### Phase 04 第一個驗證回合（2026-11-08，未完成）
+
+- RTL 已加入最多 25 個原始權重 byte 暫存器，依 K 接收 9／16／25 個有效 bytes；尚未實作 signed fixed-point 解讀。
+- 沿用 `barcode_height_tb`，設定 `WEIGHT_ONLY=1` 只執行 K=3、W=8 權重案例，未修改官方 TB 或 RTL。
+- 輸入 `11223344`、`55667788`、`99AABBCC`，逐筆驗證計數 4／8／9，以及權重 0～8 依序為 `11`～`99`；尾端 `AA/BB/CC` 不得寫入其餘暫存器。
+- valid 空拍、收齊後 ready=0 且不接受額外資料、權重階段不輸出／不 finish、4096-byte 影像 SRAM 保持完整與非同步控制 reset 均通過。模擬於 92382 ns 結束。
+- 詳細重跑命令見 [本地測試筆記](../1151_hw3/local_tests/README.md)。未使用的權重暫存器不要求 reset 清零，測試比對接收前後是否保持相同。
+- 下一小步為 K=4／5 的有效數量與尾端測試，再補 W4／W8 signed 解讀及接收中 reset／非法配置拒收；尚未驗收卷積或合成／gate timing。
+
+### Phase 04 第二個驗證回合（2026-11-08，未完成）
+
+- 擴充同一個 `WEIGHT_ONLY=1` 模式，依序執行 K=3／4／5，全部使用 W=8；本回合未修改 RTL 或官方 TB。
+- K=4 四筆輸入後計數為 4／8／12／16，最後一筆 `DDEEFF10` 四個 bytes 均保存。
+- K=5 七筆輸入後計數為 4／8／12／16／20／24／25，最後一筆 `A9AABBCC` 只保存 `A9`。每筆接受後比對所有 25 個暫存器，包含尚未寫入或未使用項目的資料保持。
+- 三個 K 案例均通過 valid 空拍、收齊後 ready=0 且拒收多餘資料、影像 SRAM 保持完整及控制 reset 檢查；模擬於 277192 ns 結束。
+- 下一步為 W4 接收與 W4／W8 signed fixed-point 解讀；接收中 reset／非法配置拒收與卷積仍待驗證，不將 Phase 04 勾為完成。
+
+### Phase 04 第三個驗證回合（2026-11-08，未完成）
+
+- `core.v` 新增 `decode_weight(raw_byte, precision)`，回傳 signed 8-bit Q0.7 整數，即實際權重乘 128。W4 使用高四位並在低四位補零，W8 使用完整 byte；未支援的 precision 回傳零。
+- 保留原始權重暫存器與接收流程，不做除法、不提前右移，也未新增 MAC 控制或索引。函式目前由 TB 呼叫，後續 MAC 讀權重時再整合使用。
+- `DECODE_ONLY=1` 模式以獨立整數 reference 驗證 W4／W8 各 256 個 byte 圖樣，涵蓋正負數、零、極值與 signed 延伸。W4 非零低四位僅屬函式遮罩測試，不表示正常輸入允許非零低四位。
+- `WEIGHT_ONLY=1` 擴充為六種 K/W 配置；W4 送入資料的低四位均為零。逐筆確認原始資料與 signed 解讀、9／16／25 有效權重、valid 空拍、尾端補位、收齊後拒收與影像保持，六組 PASS，於 554382 ns 結束。
+- 測試命令見 [本地測試筆記](../1151_hw3/local_tests/README.md)。尚需補接收中 reset／非法配置拒收；乘法、累加、rounding、clamp 與卷積未驗證。
+
+### Phase 04 完成紀錄（2026-11-08）
+
+- 新增 `CONTROL_ONLY=1` 模式，沿用現有 TB；本回合未修改 RTL 或官方 TB。
+- K=5、W=8 收到 24／25 個有效權重時，於非 clock edge 拉低 reset，保持待送 valid；計數、loaded、ready、配置與影像控制立即清零，reset 期間不得接受資料，權重暫存器保持原值。
+- Reset 後重新載入不同位置的 K=3、W=4 影像，確認新配置只送一次，再從計數零收齊九個新權重，驗證 signed 解讀與資料保持，不延續中斷前的 K/W 或計數。
+- 非法 K、非法 W、空影像各回報一次 K/W=0/0 並 finish；完成後刻意提供八拍 valid／不同資料，確認 ready=0、不收權重、不改寫影像／權重、不重送配置或卷積輸出，finish 持續為 1。
+- 控制測試於 461740 ns 通過。官方 `tb0` 完整 RTL 流程重跑，於 46130 ns 通過，`Total SPEC Error: 0`。
+- 結合六種 K/W 接收與 512 個 signed 解讀案例，Phase 04 RTL 階段完成。下一步是 Phase 05 unsigned pixel × signed weight 的乘法、累加位寬、rounding 與 clamp；`decode_weight` 尚待接入 MAC。合成、gate／SDF、公開合法案例的整機卷積仍未驗證。

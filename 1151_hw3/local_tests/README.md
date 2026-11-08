@@ -2,13 +2,16 @@
 
 ## 最新驗證狀態（2026-11-08）
 
-Phase 03 RTL 功能驗證完成；權重接收與卷積尚未實作。本機使用 Icarus Verilog，不含 gate netlist 或 SDF 時序驗證。
+Phase 03／04 RTL 功能驗證完成；Phase 04 六種 K/W 原始權重接收、signed Q0.7 解讀、接收中 reset／新影像恢復與非法配置拒收均通過，官方 tb0 完整非法流程亦重跑通過。卷積尚未實作。本機使用 Icarus Verilog，不含 gate netlist 或 SDF 時序驗證。
 
 | 頂層 module | 測試檔案 | 驗證範圍與結果 |
 | --- | --- | --- |
 | `loader_tb` | [test_loader.v](test_loader.v) | 非同步 reset、輸入握手、4096-byte SRAM 寫入／讀回、pixel LSB 管線，PASS |
 | `barcode_start_tb` | [test_barcode_start.v](test_barcode_start.v) | Start/K/W/Stop、六個 raw candidate、單拍 valid 與資料保持，PASS |
 | `barcode_height_tb` | [test_barcode_start.v](test_barcode_start.v) | 六種模式、連續 10 列及外部配置，22 個案例 PASS |
+| `barcode_height_tb`，`WEIGHT_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 六種 K/W 原始 byte 接收及 signed 解讀、有效數量、valid 空拍、尾端／多餘資料不寫入、影像保持及完成後控制 reset，六組 PASS；不驗收卷積 |
+| `barcode_height_tb`，`DECODE_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | W4／W8 各 256 種 byte 的 signed Q0.7 解讀及 signed 延伸，PASS |
+| `barcode_height_tb`，`CONTROL_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 24／25 權重途中非同步 reset、W8→W4 新影像恢復，以及非法 K／非法 W／空影像完成後拒收，PASS |
 | `public_config_tb` | [test_barcode_start.v](test_barcode_start.v) 加官方 TB | 公開 tb1～tb6 配置專用 Wrapper，六組 PASS；不驗收卷積 |
 | `testbed` + `tb0` define | [官方 testbench.v](../00_TESTBED/testbench.v) | 完整非法配置流程，`Total SPEC Error: 0`；不使用 Wrapper |
 
@@ -32,7 +35,36 @@ iverilog -g2012 -Wall -s barcode_start_tb -o /tmp/test_barcode_start.vvp \
 iverilog -g2012 -Wall -s barcode_height_tb -o /tmp/test_barcode_height.vvp \
   local_tests/test_barcode_start.v 01_RTL/core.v sram_4096x8/sram_4096x8.v \
   && vvp /tmp/test_barcode_height.vvp
+
+iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.WEIGHT_ONLY=1 \
+  -o /tmp/test_weights.vvp local_tests/test_barcode_start.v \
+  01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_weights.vvp
+
+iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.DECODE_ONLY=1 \
+  -o /tmp/test_weight_decode.vvp local_tests/test_barcode_start.v \
+  01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_weight_decode.vvp
+
+iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.CONTROL_ONLY=1 \
+  -o /tmp/test_weight_control.vvp local_tests/test_barcode_start.v \
+  01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_weight_control.vvp
 ```
+
+權重專用模式依序跑 K=3／4／5 的 W8，再跑三個 K 的 W4。下表是 W8 圖樣；W4 將每個 byte 的低四位清零後送入，例如第一筆是 `10203040`：
+
+| K | 輸入 words（最高 byte 先存） | 每筆接受後的有效計數 |
+| --- | --- | --- |
+| 3 | `11223344`、`55667788`、`99AABBCC` | 4、8、9 |
+| 4 | `11223344`、`55667788`、`99AABBCC`、`DDEEFF10` | 4、8、12、16 |
+| 5 | K=4 的四筆，再接 `21324354`、`65768798`、`A9AABBCC` | 4、8、12、16、20、24、25 |
+
+K=3／5 最後一筆的非零補位資料用來偵測誤寫，不代表官方 TB 會如此送資料。K=4 最後一筆四個 bytes 都有效。每筆接受後比對所有 25 個暫存器，並將有效項目經 RTL `decode_weight` 解讀後對照預期 signed 整數。收完後額外提供的 valid／data 只觀察四拍，ready=0 時不算接受傳輸，不會無限等待額外握手。
+
+`decode_weight` 回傳實際權重乘 128 的 signed 8-bit 整數，尚未接入 MAC。解讀專用模式無需時脈或影像，在時間 0 完成 512 次函式比對；reference 以整數減法、除法與乘法獨立計算。W4 窮舉包含非零低四位以檢查忽略效果，但正式 W4 接收案例均符合低四位為零的規格。
+
+控制模式在 K=5、W=8 計數 24 時中斷，於 clock edge 之間拉低 reset，確認立即清除控制且不接受待送資料；未使用的權重暫存器不要求清零。接著完整載入新影像，切換為 K=3、W=4 並從零收齊九個新權重。非法 K／非法 W／空影像則在零配置與 finish 後各提供八拍資料，檢查 ready=0、影像／權重保持、零配置保持、沒有額外輸出且 finish 持續為 1。
 
 需以 `-s` 選擇 top，不能同時啟動檔案內所有 TB。`public_config_tb` 僅用於合法的 tb1～tb6；tb0 應選官方 `testbed` 完整執行。
 

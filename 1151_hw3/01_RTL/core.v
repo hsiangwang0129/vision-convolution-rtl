@@ -77,6 +77,33 @@ module core (                       //Don't modify interface
 	reg [5:0] track_row;
 	reg [3:0] track_count;
 	reg height_found;
+
+	reg [7:0] weight_mem [0:24];
+	reg [4:0] weight_count;
+	reg [4:0] weight_total;
+	reg weights_loaded;
+
+	function signed [7:0] decode_weight;
+		input [7:0] raw_byte;
+		input [7:0] precision;
+		begin
+			case (precision)
+				8'd4: decode_weight = $signed({raw_byte[7:4], 4'b0000});
+				8'd8: decode_weight = $signed(raw_byte);
+				default: decode_weight = 8'sd0;
+			endcase
+		end
+	endfunction
+
+	always @* begin
+		case (track_mode)
+			3'd1, 3'd2: weight_total = 5'd9;
+			3'd3, 3'd4: weight_total = 5'd16;
+			3'd5, 3'd6: weight_total = 5'd25;
+			default: weight_total = 5'd0;
+		endcase
+	end
+
 	reg config_sent;
 	wire scan_done;
 	assign scan_done = read_finished && !read_pending &&
@@ -151,11 +178,36 @@ module core (                       //Don't modify interface
 			write_addr <= 12'd0;
 			read_addr <= 12'd0;
 			image_loaded <= 1'b0;
+			weight_count <= 5'd0;
+			weights_loaded <= 1'b0;
         end else begin
-			if(image_loaded) begin
+			if (image_loaded) begin
 				o_in_ready <= 1'b0;
 				if (read_addr < 12'd4095)
 					read_addr <= read_addr + 12'd1;
+
+				if (config_sent && height_found &&
+					!o_out_valid1 && !weights_loaded) begin
+					o_in_ready <= 1'b1;
+					if (i_in_valid && o_in_ready) begin
+						weight_mem[weight_count] <= i_in_data[31:24];
+						if (weight_count + 5'd1 < weight_total)
+							weight_mem[weight_count + 5'd1] <= i_in_data[23:16];
+						if (weight_count + 5'd2 < weight_total)
+							weight_mem[weight_count + 5'd2] <= i_in_data[15:8];
+						if (weight_count + 5'd3 < weight_total)
+							weight_mem[weight_count + 5'd3] <= i_in_data[7:0];
+
+						if (weight_count + 5'd4 >= weight_total) begin
+							weight_count <= weight_total;
+							weights_loaded <= 1'b1;
+							o_in_ready <= 1'b0;
+						end else begin
+							weight_count <= weight_count + 5'd4;
+						end
+					end
+				end
+
 			end else if (word_pending) begin
 					if (write_addr == 12'd4095) begin
 						image_loaded <= 1'b1;
