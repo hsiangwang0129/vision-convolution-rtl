@@ -14,7 +14,7 @@
 
 以上是初次檢閱的紀錄，不代表後續開發後的最新結果。每個階段完成時，應更新下方進度及驗證紀錄。
 
-最新狀態（2026-11-08）：Phase 02／03／04 RTL 功能驗證完成。Phase 04 六種 K/W 權重接收、signed Q0.7 解讀、接收中 reset／新影像恢復及非法配置拒收均通過；官方 tb0 完整 RTL 流程重跑，`Total SPEC Error: 0`。公開 tb1～tb6 僅已驗證配置階段，不代表整機卷積通過。下一步是 Phase 05 算術單元；尚未執行卷積，也未驗證合成、gate／SDF 或效能。目前在 `main` 整理 commit／push，不另開 branch 或 PR；Git 寫入操作由使用者執行。
+最新狀態（2026-11-08）：Phase 02／03／04 RTL 功能驗證完成。Phase 04 六種 K/W 權重接收、signed Q0.7 解讀、接收中 reset／新影像恢復及非法配置拒收均通過；官方 tb0 完整 RTL 流程重跑，`Total SPEC Error: 0`。Phase 05 算術單元驗證完成：單次乘法函式通過 69,632 組合法輸入與 7 個定向案例，21-bit signed 累加函式通過逐次加總、18 組 K/W 序列與 327,680 次額外加法；rounding／clamp 通過完整 signed 21-bit 範圍的 2,097,152 個最終輸出。六種 K/W × 半整數／零／抵消／負值／飽和的 30 組串接、500 項乘積／累加與最終輸出比對全數 PASS。SRAM 取 pixel、padding、clocked MAC 與完整卷積尚未實作／驗證，屬 Phase 06。公開 tb1～tb6 僅已驗證配置階段，不代表整機卷積通過；尚未驗證合成、gate／SDF 或效能。Git 寫入操作由使用者執行，目前不另開 branch 或 PR。
 
 ## 2. 作業目標與流程
 
@@ -158,7 +158,7 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 - [x] 階段 2：輸入握手與 SRAM 讀回測試通過。
 - [x] 階段 3：條碼位置、配置及非法案例測試通過。
 - [x] 階段 4：配置輸出與權重載入測試通過（六種 K/W 接收、signed 解讀、接收中 reset／恢復及非法配置拒收通過）。
-- [ ] 階段 5：算術單元 reference 比對通過。
+- [x] 階段 5：算術單元 reference 比對通過。
 - [ ] 階段 6：完整卷積的 directed tests 通過。
 - [ ] 階段 7：官方及自製整機回歸通過。
 - [ ] 階段 8：合成、gate、效能評估與提交檢查完成。
@@ -215,3 +215,63 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 - 非法 K、非法 W、空影像各回報一次 K/W=0/0 並 finish；完成後刻意提供八拍 valid／不同資料，確認 ready=0、不收權重、不改寫影像／權重、不重送配置或卷積輸出，finish 持續為 1。
 - 控制測試於 461740 ns 通過。官方 `tb0` 完整 RTL 流程重跑，於 46130 ns 通過，`Total SPEC Error: 0`。
 - 結合六種 K/W 接收與 512 個 signed 解讀案例，Phase 04 RTL 階段完成。下一步是 Phase 05 unsigned pixel × signed weight 的乘法、累加位寬、rounding 與 clamp；`decode_weight` 尚待接入 MAC。合成、gate／SDF、公開合法案例的整機卷積仍未驗證。
+
+### Phase 05 第一個驗證回合（2026-11-08，未完成）
+
+- 使用者填入 `multiply_pixel_weight`：pixel 最高位補一個零，成為 9-bit signed 正整數，權重經 `decode_weight` 解讀後相乘，回傳 signed 16-bit 完整乘積，不提前除以 128。
+- 新增既有 TB 的 `MULTIPLY_ONLY=1` 模式，本回合未修改使用者 RTL。Reference 以整數算出二補數與 W4 的尺度，不呼叫 RTL 的 `decode_weight` 取得預期答案。
+- 窮舉 256 個 pixel 與 16 種合法 W4 權重，共 4,096 組；256 個 pixel 與 256 種 W8 權重，共 65,536 組，全部 PASS。W4 低四位均為零。
+- 另有 7 個定向案例，包含 pixel=128／255、零、正負極值，及練習題 `200*C0(W4)=-12800`、`200*F0(W4)=-3200`；16-bit 乘積邊界為 -32640～32385，通過 signed 延伸與完整乘積比對。
+- 此為無需時脈的函式單元測試，在模擬時間 0 結束；未驗證 SRAM→乘法的資料流、MAC 控制、累加、rounding、clamp 或卷積。階段 5 保持未完成，下一小步為累加位寬與逐次累加。
+- 重跑命令見 [本地測試筆記](../1151_hw3/local_tests/README.md)。
+
+### Phase 05 第二個驗證回合（2026-11-08，未完成）
+
+- 使用者推導 signed 16-bit 乘積累加最多 25 項，需額外 `ceil(log2(25))=5` bits，最小總和 -816000、最大 809625，以 signed 21-bit 表示；Verilog 宣告為 `[20:0]`。
+- 使用者填入 `accumulate_product`，複製 `product[15]` 五次以 signed 延伸到 21 bits，再與傳入的 `current_sum` 相加。本回合只新增既有 TB 的 `ACCUMULATE_ONLY=1` 模式，未修改使用者 RTL。
+- TB 保存實際回傳值作為下一次輸入，並以獨立 integer reference 比對每一步；練習序列得到 -12800、-16000、-9600，另測由呼叫者重新從零開始、+1/-1 抵消與零乘積。
+- K=3／4／5、W=4／8 各跑全正、全負與正負交錯，共 18 組序列、300 次逐項加法，全部 PASS；25 項極值 -816000／809625 不溢位。
+- 完整 signed 16-bit 輸入搭配五種目前總和，共 327,680 次額外加法，全數 PASS。包含實際 pixel×weight 不會產生的輸入值，用來擴大檢查 signed 延伸，沒有要求超過 21-bit 的結果。
+- 測試在時間 0 完成；函式不負責保存跨 clock 的 sum。本回合未驗證 RTL 累加暫存器的 reset／enable／空拍、新輸出控制，或 SRAM→MAC 資料流。Rounding、clamp、卷積仍待實作，階段 5 保持未完成。
+- 重跑命令見 [本地測試筆記](../1151_hw3/local_tests/README.md)。
+
+### Phase 05 第三個驗證回合（2026-11-08，未完成）
+
+- 使用者填入 `round_and_clamp`，以 signed 22-bit 中間值取得絕對值，加 64 並右移 7 bits，恢復正負號後 clamp 至 [0, 255]。貼文最初為右移 5 bits，但實際執行時檔案已改為 `>> 7`；本回合未修改使用者 RTL。
+- 新增既有 TB 的 `ROUND_ONLY=1` 模式，reference 以整數商、餘數與符號獨立計算，不使用 RTL 解讀／rounding 函式取得答案。
+- 原始規格第 7 頁指定 MathWorks Round 模式，半整數遠離零：+1.5 取 +2，-1.5 取 -2；取整後才 clamp。非負 magnitude 的 `>> 7` 與 `>>> 7` 等效。
+- 11 個定向案例涵蓋半整數、零、負數 clamp、254／255／256 附近與完整 21-bit 極值，再窮舉 -1048576～1048575，共 2,097,152 個最終輸出，全數 PASS。
+- 此模式在時間 0 完成；測試觀察的是 clamp 後的最終輸出，不獨立驗收負數取整的中間值。各算術函式單測已通過，下一小步是串接乘法→累加→rounding／clamp，與單一卷積結果的 reference 比對；之後才接入 SRAM 與 clocked MAC。
+- 尚未驗證函式串接、真實資料流、RTL 累加暫存器控制、整機卷積或合成／gate／SDF，階段 5 保持未完成。
+- 重跑命令見 [本地測試筆記](../1151_hw3/local_tests/README.md)。
+
+### Phase 05 第四個驗證回合（2026-11-08，未完成）
+
+- 新增 `CHAIN_ONLY=1` 與 `check_arithmetic_chain` 教學框架；使用者先填乘法呼叫，再依要求補完累加及最後 rounding／clamp 呼叫。本回合未修改 RTL。
+- K3/W4 固定九項：前三個 pixel 為 1、3、2，raw weight 為 40、40、C0，其餘六項為零。RTL 乘積 64、192、-128，累加值 64、256、128；最終總和 128、輸出 1，全數與獨立 reference 相同，PASS。
+- Actual 路徑呼叫 core 的三個函式；reference 由原始輸入，以 integer 權重解讀、乘加及商／餘數取整自行計算，不借用 RTL 的乘積或總和。測試列印兩邊數值並逐項比對。
+- 此測試仍在時間 0 完成，不從 SRAM 取 pixel，不驗證影像位置、padding 或 clocked MAC。其他五種 K/W 串接案例與跨模式的半整數／飽和案例待補，Phase 05 尚未完成。
+- 重跑命令見 [本地測試筆記](../1151_hw3/local_tests/README.md)。
+
+### Phase 05 第五個開發回合（2026-11-08，教學框架待填）
+
+- 使用者確認 K3/K4/K5 的項目數 9/16/25 與最後 index 8/15/24；W4 的 pixel=4、raw weight=10，W8 的 pixel=64、raw weight=01，最後乘積均為 64。誤用 W4 解讀 01 則得到零，能辨別 precision 傳錯。
+- `check_arithmetic_chain` 改成接收 kernel_size、precision，陣列可容納 25 項；reference 已支援 W4/W8，沿用先前正確的乘法、累加與最後取整呼叫。CHAIN_ONLY 已準備六種 K/W 的呼叫。
+- 留下 term_count、last_index、arithmetic_precision 三處有 guard 的占位值，供使用者填運算式；本回合未修改 RTL。
+- 新資料包含非零最後一項，填完後每組預期 sum=192、output=2，可抓出只跑九項、漏算最後一項或固定使用 W4 的錯誤。
+- 骨架編譯通過，執行在 TODO 1 的 guard 明確 FAIL；六組尚未驗證通過，不能沿用先前單組 PASS 當作現版本已完成。Phase 05 保持未完成，零／負值／飽和的串接案例仍待補。
+
+### Phase 05 第五個開發回合驗證結果（2026-11-08）
+
+- 使用者完成三處賦值：term_count=kernel_size*kernel_size、last_index=term_count-1、arithmetic_precision=precision。本次未修改使用者的 TB 或 RTL。
+- 重跑 CHAIN_ONLY，K3/K4/K5 × W4/W8 六組全數 PASS；9/16/25 項合計 100 次乘積／累加比對，六個最終輸出皆與獨立 reference 相同，sum=192、output=2。
+- 各組最後有效項目的乘積皆為 64；W8 使用 raw weight=01，確認低 nibble 沒有被 W4 解讀清掉，並涵蓋 1.5 取整為 2。
+- 測試仍在時間 0 完成，不驗收 SRAM／padding／clocked MAC；零／負值／飽和的串接案例仍待補，Phase 05 保持未完成。
+
+### Phase 05 第六個開發回合（2026-11-08，算術單元驗證完成）
+
+- 依使用者要求直接補完測試，未修改 RTL，也未開始 Phase 06。沿用 check_arithmetic_chain 的原始輸入 reference，新增 pattern 參數及六種 K/W × 五種 pattern 的 runner。
+- 保留 sum=192、output=2 的半整數案例，新增零 pixel／零 weight、首尾 +16320/-16320 抵消、全負極值及全正飽和。每次呼叫重新將 running_sum 與 reference_sum 清零。
+- CHAIN_ONLY 重跑 30 組全數 PASS，共 500 項乘積／累加比對及 30 個最終輸出；負值總和為 -293760/-522240/-816000，最終 clamp 為 0；W4 正值總和為 257040/456960/714000，W8 為 291465/518160/809625，最終 clamp 為 255。
+- 每項累加值都與 integer reference 比對，不能只因最終 clamp 正確就忽略溢位或途中截斷。負值測試比對最終 clamp 輸出，並未獨立觀測 rounding 函式內的負值取整中間量。
+- 既有乘法／累加／rounding 全範圍單元測試已通過，本回合補齊串接門檻，階段 5 勾選完成。所有算術串接仍在時間 0 完成；Phase 06 的 SRAM latency、padding、clocked MAC 及卷積，以及後續合成／gate／效能均未驗收。

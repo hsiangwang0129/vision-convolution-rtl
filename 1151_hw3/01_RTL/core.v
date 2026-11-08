@@ -95,6 +95,63 @@ module core (                       //Don't modify interface
 		end
 	endfunction
 
+	function signed [15:0] multiply_pixel_weight;
+		input [7:0] pixel;
+		input [7:0] raw_weight;
+		input [7:0] precision;
+
+		reg signed [8:0] pixel_signed;
+		reg signed [7:0] weight_signed;
+
+		begin
+			pixel_signed = $signed({1'b0, pixel});
+			weight_signed = decode_weight(raw_weight, precision);
+			multiply_pixel_weight = pixel_signed * weight_signed;
+		end
+	endfunction
+
+	function signed [20:0] accumulate_product;
+		input signed [20:0] current_sum;
+		input signed [15:0] product;
+
+		reg signed [20:0] product_extended;
+
+		begin
+			product_extended = $signed({{5{product[15]}}, product});
+			accumulate_product = current_sum + product_extended;
+		end
+	endfunction
+
+	function [7:0] round_and_clamp;
+		input signed [20:0] sum;
+
+		reg signed [21:0] extended_sum;
+		reg signed [21:0] magnitude;
+		reg signed [21:0] rounded_magnitude;
+		reg signed [21:0] rounded_value;
+
+		begin
+			extended_sum = $signed({sum[20], sum});
+
+			magnitude = (extended_sum < 22'sd0)
+                    ? -extended_sum
+                    : extended_sum;
+
+			rounded_magnitude = (magnitude + 22'sd64) >> 7;
+
+			rounded_value = (extended_sum < 22'sd0)
+							? -rounded_magnitude
+							: rounded_magnitude;
+
+			if (rounded_value < 22'sd0)
+				round_and_clamp = 8'd0;
+			else if (rounded_value > 22'sd255)
+				round_and_clamp = 8'd255;
+			else
+				round_and_clamp = rounded_value[7:0];
+		end
+	endfunction
+
 	always @* begin
 		case (track_mode)
 			3'd1, 3'd2: weight_total = 5'd9;

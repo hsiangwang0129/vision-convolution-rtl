@@ -489,7 +489,9 @@ module barcode_start_tb;
 endmodule
 
 module barcode_height_tb #(parameter WEIGHT_ONLY = 0, parameter DECODE_ONLY = 0,
-                          parameter CONTROL_ONLY = 0);
+                          parameter CONTROL_ONLY = 0, parameter MULTIPLY_ONLY = 0,
+                          parameter ACCUMULATE_ONLY = 0, parameter ROUND_ONLY = 0,
+                          parameter CHAIN_ONLY = 0);
     localparam [10:0] START_C = 11'b11010011100;
     localparam [10:0] K_03 = 11'b10010011000;
     localparam [10:0] K_06 = 11'b10011001000;
@@ -625,6 +627,370 @@ module barcode_height_tb #(parameter WEIGHT_ONLY = 0, parameter DECODE_ONLY = 0,
             end
             if (u_core.decode_weight(8'hff, 8'd0) !== 8'sd0)
                 $fatal(1, "Unsupported precision must decode to zero");
+        end
+    endtask
+
+    task check_product;
+        input [7:0] pixel;
+        input [7:0] raw_weight;
+        input [7:0] precision;
+        input integer expected_product;
+        integer product_integer;
+        begin
+            product_integer = u_core.multiply_pixel_weight(pixel, raw_weight, precision);
+            if (product_integer !== expected_product)
+                $fatal(1, "Multiply pixel=%0d W%0d byte=%02h: expected %0d, got %0d",
+                       pixel, precision, raw_weight, expected_product, product_integer);
+        end
+    endtask
+
+    task check_multiply;
+        integer pixel_value;
+        integer raw_value;
+        integer precision;
+        integer weight_integer;
+        integer expected_product;
+        integer case_count;
+        begin
+            check_product(8'd200, 8'hc0, 8'd4, -12800);
+            check_product(8'd200, 8'hf0, 8'd4, -3200);
+            check_product(8'd128, 8'h40, 8'd8, 8192);
+            check_product(8'd255, 8'h80, 8'd8, -32640);
+            check_product(8'd255, 8'h7f, 8'd8, 32385);
+            check_product(8'd255, 8'h70, 8'd4, 28560);
+            check_product(8'd255, 8'h00, 8'd8, 0);
+            $display("PASS: directed multiply, 200*C0(W4)=-12800, 200*F0(W4)=-3200");
+            $display("PASS: pixel 128/255, zero, positive/negative extremes, signed 16-bit range");
+            for (precision = 4; precision <= 8; precision = precision + 4) begin
+                case_count = 0;
+                for (pixel_value = 0; pixel_value < 256; pixel_value = pixel_value + 1) begin
+                    for (raw_value = 0; raw_value < 256;
+                         raw_value = raw_value + (precision == 4 ? 16 : 1)) begin
+                        if (precision == 4) begin
+                            weight_integer = raw_value / 16;
+                            if (weight_integer >= 8) weight_integer = weight_integer - 16;
+                            weight_integer = weight_integer * 16;
+                        end else begin
+                            weight_integer = raw_value;
+                            if (weight_integer >= 128) weight_integer = weight_integer - 256;
+                        end
+                        expected_product = pixel_value * weight_integer;
+                        check_product(pixel_value[7:0], raw_value[7:0], precision[7:0], expected_product);
+                        case_count = case_count + 1;
+                    end
+                end
+                $display("PASS: W%0d multiply, all 256 pixels, %0d legal input combinations",
+                         precision, case_count);
+            end
+        end
+    endtask
+
+    task add_and_check;
+        input integer product_value;
+        inout signed [20:0] running_sum;
+        inout integer reference_sum;
+        integer actual_sum;
+        begin
+            reference_sum = reference_sum + product_value;
+            actual_sum = u_core.accumulate_product(running_sum, product_value[15:0]);
+            if (actual_sum !== reference_sum)
+                $fatal(1, "Accumulate sum=%0d product=%0d: expected %0d, got %0d",
+                       running_sum, product_value, reference_sum, actual_sum);
+            running_sum = actual_sum[20:0];
+        end
+    endtask
+
+    task check_accumulate;
+        reg signed [20:0] running_sum;
+        integer reference_sum;
+        integer kernel;
+        integer precision;
+        integer pattern;
+        integer term_index;
+        integer positive_product;
+        integer product_value;
+        integer seed_index;
+        integer seed_sum;
+        integer case_count;
+        begin
+            running_sum = 21'sd0;
+            reference_sum = 0;
+            add_and_check(-12800, running_sum, reference_sum);
+            add_and_check(-3200, running_sum, reference_sum);
+            add_and_check(6400, running_sum, reference_sum);
+            if (running_sum !== -9600)
+                $fatal(1, "Directed accumulated result is not -9600");
+            $display("PASS: sequential sums 0 -> -12800 -> -16000 -> -9600");
+
+            running_sum = 21'sd0;
+            reference_sum = 0;
+            add_and_check(1, running_sum, reference_sum);
+            add_and_check(-1, running_sum, reference_sum);
+            add_and_check(0, running_sum, reference_sum);
+            $display("PASS: caller starts a fresh sum at zero, +1/-1 cancellation and zero product");
+
+            for (kernel = 3; kernel <= 5; kernel = kernel + 1) begin
+                for (precision = 4; precision <= 8; precision = precision + 4) begin
+                    positive_product = precision == 4 ? 28560 : 32385;
+                    for (pattern = 0; pattern < 3; pattern = pattern + 1) begin
+                        running_sum = 21'sd0;
+                        reference_sum = 0;
+                        for (term_index = 0; term_index < kernel * kernel;
+                             term_index = term_index + 1) begin
+                            case (pattern)
+                                0: product_value = positive_product;
+                                1: product_value = -32640;
+                                2: product_value = term_index % 2 == 0 ?
+                                                   positive_product : -positive_product;
+                            endcase
+                            add_and_check(product_value, running_sum, reference_sum);
+                        end
+                        $display("PASS: K%0d W%0d pattern=%0d, %0d terms, sum=%0d",
+                                 kernel, precision, pattern, kernel * kernel, running_sum);
+                    end
+                end
+            end
+
+            case_count = 0;
+            for (seed_index = 0; seed_index < 5; seed_index = seed_index + 1) begin
+                case (seed_index)
+                    0: seed_sum = -783360;
+                    1: seed_sum = -1;
+                    2: seed_sum = 0;
+                    3: seed_sum = 1;
+                    4: seed_sum = 777240;
+                endcase
+                for (product_value = -32768; product_value <= 32767;
+                     product_value = product_value + 1) begin
+                    running_sum = seed_sum[20:0];
+                    reference_sum = seed_sum;
+                    add_and_check(product_value, running_sum, reference_sum);
+                    case_count = case_count + 1;
+                end
+            end
+            $display("PASS: all signed 16-bit products at five sum seeds, %0d additions", case_count);
+        end
+    endtask
+
+    task check_round_value;
+        input integer sum_value;
+        integer magnitude_reference;
+        integer rounded_reference;
+        integer expected_output;
+        reg [7:0] actual_output;
+        begin
+            magnitude_reference = sum_value < 0 ? -sum_value : sum_value;
+            rounded_reference = magnitude_reference / 128;
+            if (magnitude_reference % 128 >= 64)
+                rounded_reference = rounded_reference + 1;
+            if (sum_value < 0)
+                rounded_reference = -rounded_reference;
+            if (rounded_reference < 0)
+                expected_output = 0;
+            else if (rounded_reference > 255)
+                expected_output = 255;
+            else
+                expected_output = rounded_reference;
+            actual_output = u_core.round_and_clamp(sum_value[20:0]);
+            if (actual_output !== expected_output)
+                $fatal(1, "Round/clamp sum=%0d: reference rounded=%0d, expected output=%0d, got %0d",
+                       sum_value, rounded_reference, expected_output, actual_output);
+        end
+    endtask
+
+    task check_round_clamp;
+        integer sum_value;
+        integer case_count;
+        begin
+            check_round_value(160);
+            check_round_value(192);
+            check_round_value(-192);
+            check_round_value(0);
+            check_round_value(63);
+            check_round_value(64);
+            check_round_value(32575);
+            check_round_value(32576);
+            check_round_value(32704);
+            check_round_value(-1048576);
+            check_round_value(1048575);
+            $display("PASS: directed round/clamp, halves, zero, saturation and 21-bit extremes");
+            case_count = 0;
+            for (sum_value = -1048576; sum_value <= 1048575; sum_value = sum_value + 1) begin
+                check_round_value(sum_value);
+                case_count = case_count + 1;
+            end
+            $display("PASS: round/clamp all signed 21-bit sums, %0d final outputs", case_count);
+        end
+    endtask
+
+    task check_arithmetic_chain;
+        input integer kernel_size;
+        input [7:0] precision;
+        input integer pattern;
+        reg [7:0] sample_pixels [0:24];
+        reg [7:0] sample_weights [0:24];
+        reg [7:0] arithmetic_precision;
+        reg [95:0] pattern_name;
+        reg signed [15:0] product;
+        reg signed [20:0] running_sum;
+        reg [7:0] actual_output;
+        integer term_count;
+        integer last_index;
+        integer term_index;
+        integer pixel_integer;
+        integer weight_integer;
+        integer reference_product;
+        integer reference_sum;
+        integer magnitude_reference;
+        integer rounded_reference;
+        integer expected_output;
+        integer fixture_sum;
+        integer fixture_output;
+        begin
+            if (kernel_size < 3 || kernel_size > 5 ||
+                (precision != 8'd4 && precision != 8'd8))
+                $fatal(1, "CHAIN requires K3/K4/K5 and W4/W8");
+
+            // TODO 1: Compute the number of effective terms from kernel_size.
+            term_count = kernel_size * kernel_size;
+            if (term_count !== kernel_size * kernel_size)
+                $fatal(1, "CHAIN K%0d W%0d: fill TODO 1, effective term count", kernel_size, precision);
+
+            // TODO 2: Compute the last effective zero-based index from term_count.
+            last_index = term_count - 1;
+            if (last_index !== term_count - 1)
+                $fatal(1, "CHAIN K%0d W%0d: fill TODO 2, last effective index", kernel_size, precision);
+
+            // TODO 3: Select the precision argument for this invocation, not a fixed W4.
+            arithmetic_precision = precision;
+            if (arithmetic_precision !== precision)
+                $fatal(1, "CHAIN K%0d W%0d: fill TODO 3, arithmetic precision", kernel_size, precision);
+
+            for (term_index = 0; term_index < 25; term_index = term_index + 1) begin
+                sample_pixels[term_index] = 8'd0;
+                sample_weights[term_index] = 8'd0;
+            end
+            case (pattern)
+                0: begin
+                    pattern_name = "half";
+                    sample_pixels[0] = 8'd1;
+                    sample_pixels[1] = 8'd3;
+                    sample_pixels[2] = 8'd2;
+                    sample_weights[0] = 8'h40;
+                    sample_weights[1] = 8'h40;
+                    sample_weights[2] = 8'hc0;
+                    if (precision == 8'd4) begin
+                        sample_pixels[last_index] = 8'd4;
+                        sample_weights[last_index] = 8'h10;
+                    end else begin
+                        sample_pixels[last_index] = 8'd64;
+                        sample_weights[last_index] = 8'h01;
+                    end
+                    fixture_sum = 192;
+                    fixture_output = 2;
+                end
+                1: begin
+                    pattern_name = "zero";
+                    for (term_index = 0; term_index < term_count; term_index = term_index + 1)
+                        sample_pixels[term_index] = 8'd255;
+                    sample_pixels[0] = 8'd0;
+                    sample_weights[0] = 8'h80;
+                    fixture_sum = 0;
+                    fixture_output = 0;
+                end
+                2: begin
+                    pattern_name = "cancellation";
+                    sample_pixels[0] = 8'd255;
+                    sample_weights[0] = 8'h40;
+                    sample_pixels[last_index] = 8'd255;
+                    sample_weights[last_index] = 8'hc0;
+                    fixture_sum = 0;
+                    fixture_output = 0;
+                end
+                3: begin
+                    pattern_name = "negative";
+                    for (term_index = 0; term_index < term_count; term_index = term_index + 1) begin
+                        sample_pixels[term_index] = 8'd255;
+                        sample_weights[term_index] = 8'h80;
+                    end
+                    fixture_sum = -32640 * term_count;
+                    fixture_output = 0;
+                end
+                4: begin
+                    pattern_name = "saturation";
+                    for (term_index = 0; term_index < term_count; term_index = term_index + 1) begin
+                        sample_pixels[term_index] = 8'd255;
+                        sample_weights[term_index] = precision == 8'd4 ? 8'h70 : 8'h7f;
+                    end
+                    fixture_sum = (precision == 8'd4 ? 28560 : 32385) * term_count;
+                    fixture_output = 255;
+                end
+                default: $fatal(1, "CHAIN unsupported pattern %0d", pattern);
+            endcase
+            running_sum = 21'sd0;
+            reference_sum = 0;
+
+            for (term_index = 0; term_index < term_count; term_index = term_index + 1) begin
+                pixel_integer = sample_pixels[term_index];
+                if (precision == 8'd4) begin
+                    weight_integer = sample_weights[term_index] / 16;
+                    if (weight_integer >= 8) weight_integer = weight_integer - 16;
+                    weight_integer = weight_integer * 16;
+                end else begin
+                    weight_integer = sample_weights[term_index];
+                    if (weight_integer >= 128) weight_integer = weight_integer - 256;
+                end
+                reference_product = pixel_integer * weight_integer;
+                reference_sum = reference_sum + reference_product;
+
+                product = u_core.multiply_pixel_weight(
+                    sample_pixels[term_index],
+                    sample_weights[term_index],
+                    arithmetic_precision
+                );
+                if (product !== reference_product)
+                          $fatal(1, "CHAIN K%0d W%0d %0s term=%0d product: expected %0d, got %0d",
+                              kernel_size, precision, pattern_name, term_index, reference_product, product);
+
+                running_sum = u_core.accumulate_product(running_sum, product);
+                if (running_sum !== reference_sum)
+                          $fatal(1, "CHAIN K%0d W%0d %0s term=%0d sum: expected %0d, got %0d",
+                              kernel_size, precision, pattern_name, term_index, reference_sum, running_sum);
+                      $display("CHAIN K%0d W%0d %0s term=%0d RTL product=%0d REF product=%0d RTL sum=%0d REF sum=%0d",
+                            kernel_size, precision, pattern_name, term_index, product, reference_product, running_sum, reference_sum);
+            end
+
+            magnitude_reference = reference_sum < 0 ? -reference_sum : reference_sum;
+            rounded_reference = magnitude_reference / 128;
+            if (magnitude_reference % 128 >= 64)
+                rounded_reference = rounded_reference + 1;
+            if (reference_sum < 0) rounded_reference = -rounded_reference;
+            if (rounded_reference < 0) expected_output = 0;
+            else if (rounded_reference > 255) expected_output = 255;
+            else expected_output = rounded_reference;
+            if (reference_sum !== fixture_sum || expected_output !== fixture_output)
+                $fatal(1, "CHAIN K%0d W%0d %0s fixture/reference: expected sum=%0d output=%0d, got sum=%0d output=%0d",
+                       kernel_size, precision, pattern_name, fixture_sum, fixture_output, reference_sum, expected_output);
+
+            actual_output = u_core.round_and_clamp(running_sum);
+            if (actual_output !== expected_output)
+                $fatal(1, "CHAIN K%0d W%0d %0s final output: expected %0d, got %0d",
+                       kernel_size, precision, pattern_name, expected_output, actual_output);
+            $display("PASS: K%0d W%0d %0s arithmetic chain, %0d terms, RTL sum=%0d REF sum=%0d RTL output=%0d REF output=%0d",
+                     kernel_size, precision, pattern_name, term_count, running_sum, reference_sum, actual_output, expected_output);
+        end
+    endtask
+
+    task check_arithmetic_chains;
+        integer kernel_size;
+        integer precision;
+        integer pattern;
+        begin
+            for (kernel_size = 3; kernel_size <= 5; kernel_size = kernel_size + 1)
+                for (precision = 4; precision <= 8; precision = precision + 4)
+                    for (pattern = 0; pattern < 5; pattern = pattern + 1)
+                        check_arithmetic_chain(kernel_size, precision[7:0], pattern);
+            $display("PASS: all six K/W arithmetic chains across five patterns, 30 cases, 500 terms");
         end
     endtask
 
@@ -887,6 +1253,26 @@ module barcode_height_tb #(parameter WEIGHT_ONLY = 0, parameter DECODE_ONLY = 0,
 
         if (DECODE_ONLY) begin
             check_weight_decode;
+            $finish;
+        end
+
+        if (MULTIPLY_ONLY) begin
+            check_multiply;
+            $finish;
+        end
+
+        if (ACCUMULATE_ONLY) begin
+            check_accumulate;
+            $finish;
+        end
+
+        if (ROUND_ONLY) begin
+            check_round_clamp;
+            $finish;
+        end
+
+        if (CHAIN_ONLY) begin
+            check_arithmetic_chains;
             $finish;
         end
 

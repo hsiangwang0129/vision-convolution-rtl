@@ -4,6 +4,10 @@
 
 Phase 03／04 RTL 功能驗證完成；Phase 04 六種 K/W 原始權重接收、signed Q0.7 解讀、接收中 reset／新影像恢復與非法配置拒收均通過，官方 tb0 完整非法流程亦重跑通過。卷積尚未實作。本機使用 Icarus Verilog，不含 gate netlist 或 SDF 時序驗證。
 
+Phase 05 單次乘法函式通過 69,632 組合法輸入與 7 個定向案例；21-bit signed 累加函式通過逐次加總、六種 K/W 的正負／交錯序列與 327,680 次額外加法；rounding／clamp 通過完整 signed 21-bit 範圍，共 2,097,152 個最終輸出。各函式單元測試通過，實際資料流與整體卷積尚未驗證。
+
+`CHAIN_ONLY=1` 已通過六種 K/W × 五種 pattern，共 30 組算術串接與 500 項乘積／累加比對。涵蓋半整數（sum=192、output=2）、零 pixel／零 weight、首尾正負抵消（output=0）、全負極值（output=0）及全正飽和（output=255）。K5 負值總和為 -816000，W8 正值總和為 809625；全部逐項 sum 與最終輸出均符合獨立 reference。Phase 05 算術單元驗證完成；不驗收 SRAM、padding、clocked MAC 或完整卷積，這些留在 Phase 06。
+
 | 頂層 module | 測試檔案 | 驗證範圍與結果 |
 | --- | --- | --- |
 | `loader_tb` | [test_loader.v](test_loader.v) | 非同步 reset、輸入握手、4096-byte SRAM 寫入／讀回、pixel LSB 管線，PASS |
@@ -12,6 +16,10 @@ Phase 03／04 RTL 功能驗證完成；Phase 04 六種 K/W 原始權重接收、
 | `barcode_height_tb`，`WEIGHT_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 六種 K/W 原始 byte 接收及 signed 解讀、有效數量、valid 空拍、尾端／多餘資料不寫入、影像保持及完成後控制 reset，六組 PASS；不驗收卷積 |
 | `barcode_height_tb`，`DECODE_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | W4／W8 各 256 種 byte 的 signed Q0.7 解讀及 signed 延伸，PASS |
 | `barcode_height_tb`，`CONTROL_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 24／25 權重途中非同步 reset、W8→W4 新影像恢復，以及非法 K／非法 W／空影像完成後拒收，PASS |
+| `barcode_height_tb`，`MULTIPLY_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | unsigned pixel × signed W4／W8，全部合法輸入及 16-bit 完整乘積，PASS；不驗收累加或卷積 |
+| `barcode_height_tb`，`ACCUMULATE_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | signed 延伸、21-bit 逐次加總、9／16／25 項正負極值與交錯序列，PASS；不驗收 clock 控制或卷積 |
+| `barcode_height_tb`，`ROUND_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 半整數、0／255 邊界、負值 clamp 與全部 signed 21-bit 輸入的最終輸出，PASS；不驗收 clock 控制或卷積 |
+| `barcode_height_tb`，`CHAIN_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 六種 K/W × 半整數／零／抵消／負值／飽和，30 組、500 項逐項乘積／累加與最終輸出 PASS；不驗收 SRAM／clock 控制 |
 | `public_config_tb` | [test_barcode_start.v](test_barcode_start.v) 加官方 TB | 公開 tb1～tb6 配置專用 Wrapper，六組 PASS；不驗收卷積 |
 | `testbed` + `tb0` define | [官方 testbench.v](../00_TESTBED/testbench.v) | 完整非法配置流程，`Total SPEC Error: 0`；不使用 Wrapper |
 
@@ -50,6 +58,26 @@ iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.CONTROL_ONLY=1 \
   -o /tmp/test_weight_control.vvp local_tests/test_barcode_start.v \
   01_RTL/core.v sram_4096x8/sram_4096x8.v \
   && vvp /tmp/test_weight_control.vvp
+
+iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.MULTIPLY_ONLY=1 \
+  -o /tmp/test_multiply.vvp local_tests/test_barcode_start.v \
+  01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_multiply.vvp
+
+iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.ACCUMULATE_ONLY=1 \
+  -o /tmp/test_accumulate.vvp local_tests/test_barcode_start.v \
+  01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_accumulate.vvp
+
+iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.ROUND_ONLY=1 \
+  -o /tmp/test_round_clamp.vvp local_tests/test_barcode_start.v \
+  01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_round_clamp.vvp
+
+iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.CHAIN_ONLY=1 \
+  -o /tmp/test_arithmetic_chain.vvp local_tests/test_barcode_start.v \
+  01_RTL/core.v sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_arithmetic_chain.vvp
 ```
 
 權重專用模式依序跑 K=3／4／5 的 W8，再跑三個 K 的 W4。下表是 W8 圖樣；W4 將每個 byte 的低四位清零後送入，例如第一筆是 `10203040`：
@@ -62,7 +90,17 @@ iverilog -g2012 -Wall -s barcode_height_tb -Pbarcode_height_tb.CONTROL_ONLY=1 \
 
 K=3／5 最後一筆的非零補位資料用來偵測誤寫，不代表官方 TB 會如此送資料。K=4 最後一筆四個 bytes 都有效。每筆接受後比對所有 25 個暫存器，並將有效項目經 RTL `decode_weight` 解讀後對照預期 signed 整數。收完後額外提供的 valid／data 只觀察四拍，ready=0 時不算接受傳輸，不會無限等待額外握手。
 
-`decode_weight` 回傳實際權重乘 128 的 signed 8-bit 整數，尚未接入 MAC。解讀專用模式無需時脈或影像，在時間 0 完成 512 次函式比對；reference 以整數減法、除法與乘法獨立計算。W4 窮舉包含非零低四位以檢查忽略效果，但正式 W4 接收案例均符合低四位為零的規格。
+`decode_weight` 回傳實際權重乘 128 的 signed 8-bit 整數，已由 `multiply_pixel_weight` 函式呼叫，但尚未接入實際 MAC 資料流。解讀專用模式無需時脈或影像，在時間 0 完成 512 次函式比對；reference 以整數減法、除法與乘法獨立計算。W4 窮舉包含非零低四位以檢查忽略效果，但正式 W4 接收案例均符合低四位為零的規格。
+
+乘法專用模式對所有 0～255 pixel，分別測試 16 種合法 W4 與 256 種 W8 權重，共 69,632 組；另有 7 個定向案例。Reference 直接計算權重整數與完整乘積，不依賴 RTL 解讀函式。回傳值指定到較寬的 integer 再比對，確認負號正確延伸。此模式在時間 0 完成，只證明函式運算正確，不代表乘法已接到 SRAM、累加器或輸出介面。
+
+累加專用模式由 TB 保存 21-bit 回傳值並在下一次呼叫時傳入；獨立 integer reference 比對每次加法。定向序列驗證 `0 -> -12800 -> -16000 -> -9600`、由呼叫者重新從零開始、+1/-1 抵消與零乘積。六種 K/W 各跑全正、全負、正負交錯，共 18 組序列、300 次逐項加法；K5/W8 最大 809625，K5 最小 -816000，均 PASS。
+
+另外窮舉完整 signed 16-bit 輸入 -32768～32767，各搭配目前總和 -783360、-1、0、1、777240，共 327,680 次加法。此額外測試包含實際乘法不會產生的數值，用來檢查整個 16-bit 輸入的 signed 延伸；全部結果仍在 signed 21-bit 範圍內。此模式也在時間 0 結束，不驗證 RTL 暫存器的 reset／enable／空拍控制或 SRAM→MAC 的資料流。
+
+Rounding 專用模式使用整數商與餘數獨立計算 Round（半整數遠離零）及 clamp，reference 不呼叫 RTL 函式，也不使用 RTL 的加 64／右移公式。11 個定向案例涵蓋 `160 -> 1`、`192 -> 2`、`-192 -> 0`、`32575 -> 254`、`32576 -> 255`、`32704 -> 255` 及 21-bit 極值。再窮舉 -1048576～1048575，共 2,097,152 個最終輸出，全數 PASS，在時間 0 結束。
+
+規格第 7 頁指定參考 [MathWorks Round 模式](https://www.mathworks.com/help/fixedpoint/ug/rounding.html)，正負半整數均遠離零，取整後限制至 [0, 255]。目前 RTL 使用 22-bit signed 中間值保護取絕對值與加 64，右移 7 bits；magnitude 非負，因此此處 `>>` 與 `>>>` 等效。測試只觀察 clamp 後的回傳值，負數取整的中間結果未獨立驗收，也尚未驗證函式串接或 SRAM→MAC 資料流。
 
 控制模式在 K=5、W=8 計數 24 時中斷，於 clock edge 之間拉低 reset，確認立即清除控制且不接受待送資料；未使用的權重暫存器不要求清零。接著完整載入新影像，切換為 K=3、W=4 並從零收齊九個新權重。非法 K／非法 W／空影像則在零配置與 finish 後各提供八拍資料，檢查 ready=0、影像／權重保持、零配置保持、沒有額外輸出且 finish 持續為 1。
 
