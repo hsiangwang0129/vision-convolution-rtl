@@ -1,5 +1,631 @@
 `timescale 1ns/1ps
 
+module reader_mac_tb #(
+    parameter WALK_LOCATION = 0,
+    parameter CORE_MEMORY = 0,
+    parameter AUTO_FIRST = 0
+);
+    localparam MEMORY_WORDS = WALK_LOCATION ? 4096 : 96;
+    reg clk = 1'b0;
+    reg rst_n = 1'b1;
+    reg start = 1'b0;
+    reg [2:0] mode = 3'd0;
+    reg loaded = 1'b0;
+    reg input_valid = 1'b0;
+    reg [31:0] input_data = 32'd0;
+    reg preload = 1'b1;
+    reg [11:0] preload_addr = 12'd0;
+    reg [7:0] preload_data = 8'd0;
+    reg [12:0] location;
+    reg [5:0] output_row = 6'd0;
+    reg [5:0] output_col = 6'd0;
+    reg [12:0] expected_location;
+    wire [7:0] memory_q;
+    integer accepted_count = 0;
+    integer consumed_count = 0;
+    integer read_count = 0;
+    integer expected_sum = 0;
+    integer expected_terms = 0;
+    integer expected_reads = 0;
+    integer expected_result;
+    integer term_index;
+    integer address;
+    integer pixel_value;
+    integer raw_weight;
+    integer numerator;
+    integer selected_k;
+    integer selected_w;
+    integer preload_index;
+    integer wait_cycles;
+    integer case_count = 0;
+    integer point_index;
+    integer scan_pixels = 0;
+    integer scan_tail_cycles = 0;
+    integer start_count = 0;
+    integer result_count = 0;
+
+    function [7:0] image_byte;
+        input integer index;
+        begin
+            image_byte = (index * 37 + 19) % 256;
+        end
+    endfunction
+
+    task load_core_image;
+        begin
+            for (preload_index = 0; preload_index < 4096; preload_index = preload_index + 4) begin
+                @(negedge clk);
+                wait_cycles = 0;
+                while (u_core.o_in_ready !== 1'b1 && wait_cycles < 20) begin
+                    @(negedge clk);
+                    wait_cycles = wait_cycles + 1;
+                end
+                if (u_core.o_in_ready !== 1'b1)
+                    $fatal(1, "FAIL: core SRAM image input timeout");
+                input_data = {image_byte(preload_index), image_byte(preload_index + 1),
+                              image_byte(preload_index + 2), image_byte(preload_index + 3)};
+                input_valid = 1'b1;
+                @(posedge clk);
+                if (u_core.o_in_ready !== 1'b1)
+                    $fatal(1, "FAIL: core SRAM image word not accepted");
+                @(negedge clk);
+                input_valid = 1'b0;
+            end
+            while (u_core.image_loaded !== 1'b1)
+                @(negedge clk);
+            for (preload_index = 0; preload_index < 4096; preload_index = preload_index + 1)
+                if (u_core.u_image_sram.mem[preload_index] !== image_byte(preload_index))
+                    $fatal(1, "FAIL: core SRAM preload through loader, address=%0d", preload_index);
+        end
+    endtask
+
+    function [12:0] reference_location;
+        input integer origin_row;
+        input integer origin_col;
+        input integer kernel_size;
+        input integer index;
+        integer source_row;
+        integer source_col;
+        integer source_address;
+        integer padding;
+        begin
+            padding = kernel_size == 5 ? 2 : 1;
+            source_row = origin_row + index / kernel_size - padding;
+            source_col = origin_col + index % kernel_size - padding;
+            reference_location = 13'd0;
+            if (source_row >= 0 && source_row < 64 && source_col >= 0 && source_col < 64) begin
+                source_address = source_row * 64 + source_col;
+                reference_location = {1'b1, source_address[11:0]};
+            end
+        end
+    endfunction
+
+    core u_core (
+        .i_clk(clk), .i_rst_n(rst_n),
+        .i_in_valid(input_valid), .i_in_data(input_data)
+    );
+    sram_4096x8 u_memory (
+        .CLK(clk),
+        .CEN(preload ? 1'b0 : u_core.tap_sram_cen),
+        .WEN(preload ? 1'b0 : u_core.tap_sram_wen),
+        .A(preload ? preload_addr : u_core.tap_sram_addr),
+        .D(preload_data), .Q(memory_q)
+    );
+
+    always #5 clk = !clk;
+
+    always @(posedge clk) begin
+        if (AUTO_FIRST && rst_n) begin
+            if (u_core.mac_start !== 1'b0 && u_core.mac_start !== 1'b1)
+                $fatal(1, "FAIL: automatic first-point start is X; fill TODO START 1");
+            if (u_core.mac_start) begin
+                if (u_core.tap_sram_owned !== 1'b1 || u_core.mac_busy !== 1'b0 ||
+                    u_core.point_state !== u_core.POINT_START || start_count != 0)
+                    $fatal(1, "FAIL: premature or repeated automatic first-point start");
+                start_count = start_count + 1;
+            end
+            #2;
+            if (u_core.mac_result_valid) begin
+                result_count = result_count + 1;
+            end
+        end
+    end
+
+    always @(negedge clk) begin
+        #1;
+        if (CORE_MEMORY) begin
+            if (u_core.tap_sram_owned !== (rst_n && u_core.image_loaded && loaded && u_core.scan_done))
+                $fatal(1, "FAIL: SRAM handoff must wait for image, weights and scan_done; fill TODO SRAM 1");
+            if (!u_core.tap_sram_owned) begin
+                if (u_core.tap_request_valid !== 1'b0)
+                    $fatal(1, "FAIL: reader accepted a request before SRAM handoff");
+                if (u_core.sram_cen !== !(rst_n && (u_core.word_pending || u_core.image_loaded)) ||
+                    u_core.sram_wen !== !(rst_n && u_core.word_pending) ||
+                    u_core.sram_addr !== (u_core.image_loaded ? u_core.read_addr : u_core.write_addr))
+                    $fatal(1, "FAIL: loader/scanner SRAM controls changed before handoff");
+            end else begin
+                if (u_core.sram_cen !== u_core.tap_sram_cen)
+                    $fatal(1, "FAIL: SRAM reader CEN mux; fill TODO SRAM 2");
+                if (u_core.sram_wen !== 1'b1 || u_core.sram_wen !== u_core.tap_sram_wen)
+                    $fatal(1, "FAIL: SRAM reader WEN mux; fill TODO SRAM 3");
+                if (u_core.sram_addr !== u_core.tap_sram_addr)
+                    $fatal(1, "FAIL: SRAM reader address mux; fill TODO SRAM 4");
+            end
+        end
+    end
+
+    always @(posedge clk) begin
+        if (CORE_MEMORY && rst_n) begin
+            if (u_core.pixel_valid) begin
+                pixel_value = image_byte(scan_pixels);
+                if (u_core.pixel_addr !== scan_pixels || u_core.pixel_lsb !== (pixel_value & 1))
+                    $fatal(1, "FAIL: SRAM handoff corrupted scanner pixel/LSB, index=%0d", scan_pixels);
+                scan_pixels = scan_pixels + 1;
+            end
+            if (u_core.read_finished && !u_core.scan_done)
+                scan_tail_cycles = scan_tail_cycles + 1;
+        end
+    end
+
+    always @* begin
+        location = 13'd0;
+        if (u_core.mac_term_index % 3 != 0)
+            location = {1'b1, (12'd64 + u_core.mac_term_index)};
+    end
+
+    always @(posedge clk) begin
+        if (rst_n && !preload) begin
+            if (WALK_LOCATION && u_core.mac_busy) begin
+                expected_location = reference_location(output_row, output_col, selected_k, consumed_count);
+                if (u_core.tap_location !== expected_location)
+                    $fatal(1, "FAIL: tap location, K=%0d output=(%0d,%0d) term=%0d got=%h expected=%h; fill TODO TAP 1", selected_k, output_row, output_col, consumed_count, u_core.tap_location, expected_location);
+                if (u_core.tap_row !== consumed_count / selected_k ||
+                    u_core.tap_col !== consumed_count % selected_k)
+                    $fatal(1, "FAIL: tap coordinates advanced early or in wrong order; fill TODO TAP 2-4");
+            end
+            if (u_core.mac_busy && u_core.tap_request_valid !== 1'b0 &&
+                u_core.tap_request_valid !== 1'b1)
+                $fatal(1, "FAIL: reader/MAC request gate is X; fill TODO PENDING 1");
+            if (u_core.tap_pending === 1'b1 && u_core.tap_request_valid !== 1'b0)
+                $fatal(1, "FAIL: reader/MAC reissued an outstanding item");
+            if (u_core.tap_request_valid && u_core.tap_request_ready) begin
+                if (u_core.tap_pending !== 1'b0 ||
+                    u_core.mac_term_index !== accepted_count ||
+                    accepted_count != consumed_count)
+                    $fatal(1, "FAIL: reader/MAC duplicated request or wrong index");
+                accepted_count = accepted_count + 1;
+            end
+            if (CORE_MEMORY ? (u_core.tap_sram_owned && !u_core.sram_cen) : !u_core.tap_sram_cen) begin
+                if (u_core.tap_sram_wen !== 1'b1)
+                    $fatal(1, "FAIL: reader/MAC wrote SRAM");
+                read_count = read_count + 1;
+            end
+            if (u_core.mac_busy && u_core.mac_pixel_valid) begin
+                if (u_core.tap_pending !== 1'b1 ||
+                    accepted_count != consumed_count + 1 ||
+                    u_core.mac_term_index !== consumed_count)
+                    $fatal(1, "FAIL: reader/MAC response without matching request");
+                address = 64 + consumed_count;
+                pixel_value = consumed_count % 3 == 0 ? 0 : (address * 37 + 19) % 256;
+                if (WALK_LOCATION) begin
+                    expected_location = reference_location(output_row, output_col, selected_k, consumed_count);
+                    address = expected_location[11:0];
+                    pixel_value = expected_location[12] ? (address * 37 + 19) % 256 : 0;
+                end
+                raw_weight = u_core.weight_mem[consumed_count];
+                numerator = raw_weight >= 128 ? raw_weight - 256 : raw_weight;
+                if (u_core.mac_pixel_data !== pixel_value)
+                    $fatal(1, "FAIL: reader/MAC delayed pixel or padding, term=%0d", consumed_count);
+                expected_sum = expected_sum + pixel_value * numerator;
+                consumed_count = consumed_count + 1;
+            end
+            #2;
+            if (u_core.mac_sum !== expected_sum)
+                $fatal(1, "FAIL: reader/MAC sum changed without the correct response");
+            if (u_core.mac_busy) begin
+                if (u_core.tap_pending !== (accepted_count != consumed_count))
+                    $fatal(1, "FAIL: reader/MAC pending state, accepted=%0d consumed=%0d", accepted_count, consumed_count);
+                if (u_core.mac_term_index !== consumed_count)
+                    $fatal(1, "FAIL: reader/MAC index advanced early");
+                if (WALK_LOCATION && (u_core.mac_kernel_size !== selected_k ||
+                    u_core.tap_row !== consumed_count / selected_k ||
+                    u_core.tap_col !== consumed_count % selected_k))
+                    $fatal(1, "FAIL: tap row/column must follow consumed index; fill TODO TAP 2-4");
+            end else if (WALK_LOCATION && u_core.mac_result_valid) begin
+                if (u_core.tap_row !== selected_k - 1 || u_core.tap_col !== selected_k - 1)
+                    $fatal(1, "FAIL: final tap coordinates did not hold at the last term");
+            end
+        end
+    end
+
+    task run_point;
+        input integer kernel_size;
+        input integer precision;
+        begin
+            @(negedge clk);
+            if (AUTO_FIRST) begin
+                rst_n = 1'b0;
+                preload = 1'b1;
+                loaded = 1'b0;
+                scan_pixels = 0;
+                scan_tail_cycles = 0;
+                start_count = 0;
+                result_count = 0;
+                #2;
+                if (u_core.point_state !== u_core.POINT_WAIT || u_core.mac_start !== 1'b0 ||
+                    u_core.mac_busy !== 1'b0 || u_core.tap_request_valid !== 1'b0)
+                    $fatal(1, "FAIL: first-point asynchronous reset; fill TODO START 2");
+            end
+            mode = (kernel_size - 3) * 2 + (precision == 8 ? 2 : 1);
+            loaded = AUTO_FIRST ? 1'b0 : 1'b1;
+            expected_terms = kernel_size * kernel_size;
+            accepted_count = 0;
+            consumed_count = 0;
+            read_count = 0;
+            expected_sum = 0;
+            expected_reads = expected_terms - (expected_terms + 2) / 3;
+            if (WALK_LOCATION)
+                expected_reads = 0;
+            for (term_index = 0; term_index < expected_terms; term_index = term_index + 1) begin
+                u_core.weight_mem[term_index] = precision == 4 ?
+                    ((term_index * 5 + 7) % 16) * 16 : (term_index * 71 + 19) % 256;
+                if (WALK_LOCATION) begin
+                    expected_location = reference_location(output_row, output_col, kernel_size, term_index);
+                    if (expected_location[12])
+                        expected_reads = expected_reads + 1;
+                end
+            end
+            if (AUTO_FIRST) begin
+                @(negedge clk);
+                rst_n = 1'b1;
+                if (precision == 4)
+                    loaded = 1'b1;
+                load_core_image;
+                preload = 1'b0;
+                if (precision == 8) begin
+                    wait_cycles = 0;
+                    while (u_core.scan_done !== 1'b1 && wait_cycles < 6000) begin
+                        @(negedge clk);
+                        wait_cycles = wait_cycles + 1;
+                    end
+                    if (u_core.scan_done !== 1'b1)
+                        $fatal(1, "FAIL: automatic first-point scanner timeout");
+                    repeat (3) @(negedge clk);
+                    if (start_count != 0 || u_core.mac_busy !== 1'b0 ||
+                        u_core.point_state !== u_core.POINT_WAIT)
+                        $fatal(1, "FAIL: automatic start before weights are loaded");
+                    loaded = 1'b1;
+                end
+            end else begin
+                start = 1'b1;
+                @(negedge clk);
+                start = 1'b0;
+            end
+            wait_cycles = 0;
+            while (u_core.mac_result_valid !== 1'b1 && wait_cycles < (CORE_MEMORY ? 6000 : 200)) begin
+                @(negedge clk);
+                wait_cycles = wait_cycles + 1;
+            end
+            expected_result = expected_sum < 0 ? 0 : (expected_sum + 64) / 128;
+            if (expected_result > 255)
+                expected_result = 255;
+            if (u_core.mac_result_valid !== 1'b1 || u_core.mac_result !== expected_result ||
+                u_core.mac_busy !== 1'b0 || u_core.tap_pending !== 1'b0 ||
+                accepted_count != expected_terms || consumed_count != expected_terms ||
+                read_count != expected_reads)
+                $fatal(1, "FAIL: reader/MAC final counts or result, K=%0d W=%0d", kernel_size, precision);
+            if (AUTO_FIRST) begin
+                if (start_count != 1 || result_count != 1 ||
+                    u_core.mac_start !== 1'b0 || scan_pixels != 4096 || scan_tail_cycles == 0 ||
+                    u_core.mac_output_row !== 6'd0 || u_core.mac_output_col !== 6'd0)
+                    $fatal(1, "FAIL: automatic first-point prefix counts or position");
+                for (preload_index = 0; preload_index < 4096; preload_index = preload_index + 1)
+                    if (u_core.u_image_sram.mem[preload_index] !== image_byte(preload_index))
+                        $fatal(1, "FAIL: automatic first point modified image SRAM");
+            end else begin
+                repeat (3) @(negedge clk);
+                if (u_core.mac_result_valid !== 1'b0 || accepted_count != expected_terms ||
+                    consumed_count != expected_terms || u_core.mac_result !== expected_result)
+                    $fatal(1, "FAIL: reader/MAC extra idle request or repeated result");
+            end
+            case_count = case_count + 1;
+        end
+    endtask
+
+    initial begin
+        if (!AUTO_FIRST)
+            force u_core.mac_start = start;
+        force u_core.track_mode = mode;
+        force u_core.weights_loaded = loaded;
+        if (!CORE_MEMORY)
+            force u_core.tap_sram_owned = 1'b1;
+        if (WALK_LOCATION) begin
+            if (!AUTO_FIRST) begin
+                force u_core.mac_output_row = output_row;
+                force u_core.mac_output_col = output_col;
+            end
+        end else begin
+            force u_core.tap_location = location;
+        end
+        if (!CORE_MEMORY)
+            force u_core.tap_sram_q = memory_q;
+        #1;
+        rst_n = 1'b0;
+        #2;
+        if (u_core.tap_pending !== 1'b0 || u_core.tap_request_valid !== 1'b0)
+            $fatal(1, "FAIL: reader/MAC asynchronous reset");
+        if (WALK_LOCATION && (u_core.tap_row !== 3'd0 || u_core.tap_col !== 3'd0))
+            $fatal(1, "FAIL: tap coordinate asynchronous reset");
+        if (AUTO_FIRST) begin
+            if (u_core.point_state !== u_core.POINT_WAIT)
+                $fatal(1, "FAIL: initial point-controller reset");
+            for (selected_k = 3; selected_k <= 5; selected_k = selected_k + 1)
+                for (selected_w = 4; selected_w <= 8; selected_w = selected_w + 4)
+                    run_point(selected_k, selected_w);
+            $display("PASS: automatic first-point prefix, 6 modes, early/late weights, reset, real SRAM and intact image; later points not checked");
+            $finish;
+        end
+        if (CORE_MEMORY) begin
+            @(negedge clk);
+            loaded = 1'b1;
+            rst_n = 1'b1;
+            load_core_image;
+        end else begin
+            for (preload_index = 0; preload_index < MEMORY_WORDS; preload_index = preload_index + 1) begin
+                @(negedge clk);
+                preload_addr = preload_index;
+                preload_data = (preload_index * 37 + 19) % 256;
+            end
+        end
+        @(negedge clk);
+        preload = 1'b0;
+        rst_n = 1'b1;
+        if (CORE_MEMORY) begin
+            selected_k = 3;
+            selected_w = 4;
+            if (u_core.scan_done !== 1'b0)
+                $fatal(1, "FAIL: handoff test did not start during scanning");
+            run_point(3, 4);
+            if (scan_pixels != 4096 || scan_tail_cycles == 0)
+                $fatal(1, "FAIL: full scanner and its pending tail were not covered");
+            @(negedge clk);
+            loaded = 1'b0;
+            repeat (3) @(negedge clk);
+            if (u_core.tap_sram_owned !== 1'b0)
+                $fatal(1, "FAIL: SRAM handoff ignored missing weights");
+        end
+        for (selected_k = 3; selected_k <= 5; selected_k = selected_k + 1)
+            for (selected_w = 4; selected_w <= 8; selected_w = selected_w + 4) begin
+                if (WALK_LOCATION) begin
+                    for (point_index = 0; point_index < 6; point_index = point_index + 1) begin
+                        case (point_index)
+                            0: begin output_row = 0; output_col = 0; end
+                            1: begin output_row = 0; output_col = 63; end
+                            2: begin output_row = 63; output_col = 0; end
+                            3: begin output_row = 63; output_col = 63; end
+                            4: begin output_row = 20; output_col = 21; end
+                            5: begin output_row = 1; output_col = 1; end
+                        endcase
+                        run_point(selected_k, selected_w);
+                    end
+                end else begin
+                    run_point(selected_k, selected_w);
+                end
+            end
+        for (preload_index = 0; preload_index < MEMORY_WORDS; preload_index = preload_index + 1) begin
+            if (CORE_MEMORY) begin
+                if (u_core.u_image_sram.mem[preload_index] !== image_byte(preload_index))
+                    $fatal(1, "FAIL: reader/MAC modified core image SRAM");
+            end else if (u_memory.mem[preload_index] !== (preload_index * 37 + 19) % 256)
+                $fatal(1, "FAIL: reader/MAC modified memory");
+        end
+        if (CORE_MEMORY)
+            $display("PASS: core SRAM handoff %0d points, loader, 4096 scanner pixels/tail, delayed requests, mux, reader/MAC and intact image", case_count);
+        else if (WALK_LOCATION)
+            $display("PASS: tap walk %0d points, row-major coordinates, padding, reader/MAC sums and intact SRAM", case_count);
+        else
+            $display("PASS: reader/MAC %0d modes, one request per term, mixed padding/reads, pending, sums and intact SRAM", case_count);
+        $finish;
+    end
+
+    initial begin
+        #(AUTO_FIRST ? 1000000 : 250000);
+        $fatal(1, "FAIL: reader/MAC watchdog");
+    end
+endmodule
+
+module tap_walk_tb;
+    reader_mac_tb #(.WALK_LOCATION(1)) u_test ();
+endmodule
+
+module sram_handoff_tb;
+    reader_mac_tb #(.WALK_LOCATION(1), .CORE_MEMORY(1)) u_test ();
+endmodule
+
+module auto_first_point_tb;
+    reader_mac_tb #(.WALK_LOCATION(1), .CORE_MEMORY(1), .AUTO_FIRST(1)) u_test ();
+endmodule
+
+module point_mac_tb;
+    reg clk = 1'b0;
+    reg rst_n = 1'b1;
+    reg start = 1'b0;
+    reg response_valid = 1'b0;
+    reg [7:0] response_data = 8'd0;
+    reg [2:0] mode = 3'd0;
+    reg loaded = 1'b0;
+    integer expected_sum;
+    integer term_count;
+    integer term_index;
+    integer raw_weight;
+    integer weight_numerator;
+    integer pixel_value;
+    integer expected_result;
+    integer kernel_size;
+    integer precision;
+    integer pattern;
+    integer case_count = 0;
+
+    core u_core (
+        .i_clk(clk), .i_rst_n(rst_n),
+        .i_in_valid(1'b0), .i_in_data(32'd0)
+    );
+
+    always #5 clk = !clk;
+
+    task check_reset;
+        begin
+            if (u_core.mac_busy !== 1'b0 || u_core.mac_term_index !== 5'd0 ||
+                u_core.mac_sum !== 21'sd0 || u_core.mac_result !== 8'd0 ||
+                u_core.mac_result_valid !== 1'b0)
+                $fatal(1, "FAIL: point MAC asynchronous reset");
+        end
+    endtask
+
+    task run_point;
+        input integer selected_k;
+        input integer selected_w;
+        input integer selected_pattern;
+        begin
+            term_count = selected_k * selected_k;
+            mode = (selected_k - 3) * 2 + (selected_w == 8 ? 2 : 1);
+            loaded = 1'b1;
+            expected_sum = 0;
+            for (term_index = 0; term_index < term_count; term_index = term_index + 1) begin
+                if (selected_pattern == 0) begin
+                    raw_weight = 0;
+                    if (term_index == 0)
+                        raw_weight = 8'h40;
+                    if (term_index == term_count - 1)
+                        raw_weight = selected_w == 4 ? 8'h10 : 8'h01;
+                end else begin
+                    raw_weight = selected_w == 4 ? ((term_index * 5 + 7) % 16) * 16 :
+                                                  (term_index * 71 + 19) % 256;
+                end
+                u_core.weight_mem[term_index] = raw_weight;
+            end
+
+            @(negedge clk);
+            start = 1'b1;
+            @(posedge clk);
+            #2;
+            if (u_core.mac_busy !== 1'b1 || u_core.mac_term_index !== 5'd0 ||
+                u_core.mac_sum !== 21'sd0 || u_core.mac_result_valid !== 1'b0)
+                $fatal(1, "FAIL: point MAC start K=%0d W=%0d", selected_k, selected_w);
+            @(negedge clk);
+            start = 1'b0;
+
+            for (term_index = 0; term_index < term_count; term_index = term_index + 1) begin
+                response_valid = 1'b0;
+                response_data = 8'hff;
+                @(posedge clk);
+                #2;
+                if (u_core.mac_term_index !== term_index[4:0] ||
+                    u_core.mac_sum !== expected_sum || u_core.mac_busy !== 1'b1 ||
+                    u_core.mac_result_valid !== 1'b0)
+                    $fatal(1, "FAIL: point MAC advanced during gap, term=%0d", term_index);
+
+                raw_weight = u_core.weight_mem[term_index];
+                weight_numerator = raw_weight >= 128 ? raw_weight - 256 : raw_weight;
+                if (selected_pattern == 0) begin
+                    pixel_value = 0;
+                    if (term_index == 0)
+                        pixel_value = 2;
+                    if (term_index == term_count - 1)
+                        pixel_value = selected_w == 4 ? 4 : 64;
+                end else begin
+                    pixel_value = (term_index * 37 + 43) % 256;
+                end
+                @(negedge clk);
+                response_data = pixel_value;
+                response_valid = 1'b1;
+                start = 1'b1;
+                #1;
+                if (u_core.mac_product !== pixel_value * weight_numerator ||
+                    u_core.mac_next_sum !== expected_sum + pixel_value * weight_numerator)
+                    $fatal(1, "FAIL: point MAC pixel/weight pairing or next sum, K=%0d W=%0d term=%0d", selected_k, selected_w, term_index);
+                expected_sum = expected_sum + pixel_value * weight_numerator;
+                @(posedge clk);
+                #2;
+                if (u_core.mac_sum !== expected_sum)
+                    $fatal(1, "FAIL: point MAC stored sum, term=%0d", term_index);
+                if (term_index < term_count - 1) begin
+                    if (u_core.mac_term_index !== (term_index + 1) ||
+                        u_core.mac_busy !== 1'b1 || u_core.mac_result_valid !== 1'b0)
+                        $fatal(1, "FAIL: point MAC early completion or index, term=%0d", term_index);
+                end else begin
+                    expected_result = expected_sum < 0 ? 0 : (expected_sum + 64) / 128;
+                    if (expected_result > 255)
+                        expected_result = 255;
+                    if (u_core.mac_result !== expected_result ||
+                        u_core.mac_result_valid !== 1'b1 || u_core.mac_busy !== 1'b0 ||
+                        u_core.mac_term_index !== term_index[4:0])
+                        $fatal(1, "FAIL: point MAC final result, K=%0d W=%0d pattern=%0d", selected_k, selected_w, selected_pattern);
+                end
+                @(negedge clk);
+                start = 1'b0;
+                response_valid = 1'b0;
+            end
+
+            response_valid = 1'b1;
+            response_data = 8'hff;
+            @(posedge clk);
+            #2;
+            if (u_core.mac_result_valid !== 1'b0 || u_core.mac_busy !== 1'b0 ||
+                u_core.mac_sum !== expected_sum || u_core.mac_result !== expected_result)
+                $fatal(1, "FAIL: point MAC extra idle response or result pulse");
+            @(negedge clk);
+            response_valid = 1'b0;
+            case_count = case_count + 1;
+        end
+    endtask
+
+    initial begin
+        force u_core.mac_start = start;
+        force u_core.mac_pixel_valid = response_valid;
+        force u_core.mac_pixel_data = response_data;
+        force u_core.track_mode = mode;
+        force u_core.weights_loaded = loaded;
+        #1;
+        rst_n = 1'b0;
+        #2;
+        check_reset;
+        @(negedge clk);
+        rst_n = 1'b1;
+        start = 1'b1;
+        @(posedge clk);
+        #2;
+        if (u_core.mac_busy !== 1'b0)
+            $fatal(1, "FAIL: point MAC started without loaded weights");
+        @(negedge clk);
+        start = 1'b0;
+        for (kernel_size = 3; kernel_size <= 5; kernel_size = kernel_size + 1)
+            for (precision = 4; precision <= 8; precision = precision + 4)
+                for (pattern = 0; pattern < 2; pattern = pattern + 1)
+                    run_point(kernel_size, precision, pattern);
+
+        start = 1'b1;
+        @(posedge clk);
+        #2;
+        if (u_core.mac_busy !== 1'b1)
+            $fatal(1, "FAIL: point MAC reset setup did not start");
+        rst_n = 1'b0;
+        start = 1'b0;
+        #2;
+        check_reset;
+        @(negedge clk);
+        rst_n = 1'b1;
+        run_point(3, 8, 0);
+        $display("PASS: point MAC %0d cases, six modes, gaps, busy start rejection, last term, result pulse and reset recovery", case_count);
+        $finish;
+    end
+
+    initial begin
+        #100000;
+        $fatal(1, "FAIL: point MAC watchdog");
+    end
+endmodule
+
 module barcode_start_tb;
     localparam [10:0] START_C = 11'b11010011100;
     localparam [10:0] K_03 = 11'b10010011000;
@@ -491,7 +1117,7 @@ endmodule
 module barcode_height_tb #(parameter WEIGHT_ONLY = 0, parameter DECODE_ONLY = 0,
                           parameter CONTROL_ONLY = 0, parameter MULTIPLY_ONLY = 0,
                           parameter ACCUMULATE_ONLY = 0, parameter ROUND_ONLY = 0,
-                          parameter CHAIN_ONLY = 0);
+                          parameter CHAIN_ONLY = 0, parameter LOCATION_ONLY = 0);
     localparam [10:0] START_C = 11'b11010011100;
     localparam [10:0] K_03 = 11'b10010011000;
     localparam [10:0] K_06 = 11'b10011001000;
@@ -534,6 +1160,87 @@ module barcode_height_tb #(parameter WEIGHT_ONLY = 0, parameter DECODE_ONLY = 0,
         begin
             for (pixel_index = 0; pixel_index < 4096; pixel_index = pixel_index + 1)
                 image[pixel_index] = 8'd0;
+        end
+    endtask
+
+    task check_source_location;
+        input integer output_row;
+        input integer output_col;
+        input integer kernel_size;
+        input integer kernel_row;
+        input integer kernel_col;
+        integer pad_reference;
+        integer padded_row;
+        integer padded_col;
+        integer address_reference;
+        reg inside_reference;
+        reg [12:0] expected_location;
+        reg [12:0] actual_location;
+        begin
+            pad_reference = kernel_size == 5 ? 2 : 1;
+            padded_row = output_row + kernel_row;
+            padded_col = output_col + kernel_col;
+            inside_reference =
+                (kernel_size == 3 || kernel_size == 4 || kernel_size == 5) &&
+                kernel_row < kernel_size && kernel_col < kernel_size &&
+                padded_row >= pad_reference && padded_row < pad_reference + 64 &&
+                padded_col >= pad_reference && padded_col < pad_reference + 64;
+            address_reference = 0;
+            if (inside_reference)
+                address_reference = (padded_row - pad_reference) * 64 +
+                                    padded_col - pad_reference;
+            expected_location = {inside_reference, address_reference[11:0]};
+            actual_location = u_core.source_pixel_location(
+                output_row[5:0], output_col[5:0], kernel_size[7:0],
+                kernel_row[2:0], kernel_col[2:0]);
+            if (actual_location !== expected_location)
+                $fatal(1, "LOCATION K%0d output=(%0d,%0d) tap=(%0d,%0d): expected inside=%b addr=%0d, got inside=%b addr=%0d; check source_pixel_location TODOs",
+                       kernel_size, output_row, output_col, kernel_row, kernel_col,
+                       inside_reference, address_reference,
+                       actual_location[12], actual_location[11:0]);
+        end
+    endtask
+
+    task check_source_locations;
+        integer kernel_size;
+        integer output_row;
+        integer output_col;
+        integer kernel_row;
+        integer kernel_col;
+        integer case_count;
+        begin
+            check_source_location(0, 0, 3, 0, 0);
+            check_source_location(0, 0, 4, 2, 3);
+            check_source_location(63, 63, 5, 4, 4);
+            check_source_location(63, 63, 3, 1, 1);
+            check_source_location(0, 5, 3, 0, 1);
+            check_source_location(5, 0, 3, 1, 0);
+            check_source_location(63, 0, 4, 2, 1);
+            check_source_location(0, 63, 4, 1, 2);
+            $display("PASS: eight directed source locations, negative/64/65 coordinates, address 66/4095");
+
+            case_count = 0;
+            for (kernel_size = 3; kernel_size <= 5; kernel_size = kernel_size + 1) begin
+                for (output_row = 0; output_row < 64; output_row = output_row + 1)
+                    for (output_col = 0; output_col < 64; output_col = output_col + 1)
+                        for (kernel_row = 0; kernel_row < kernel_size; kernel_row = kernel_row + 1)
+                            for (kernel_col = 0; kernel_col < kernel_size; kernel_col = kernel_col + 1) begin
+                                check_source_location(output_row, output_col, kernel_size, kernel_row, kernel_col);
+                                case_count = case_count + 1;
+                            end
+                $display("PASS: K%0d source locations, all 4096 output positions and %0d window taps",
+                         kernel_size, kernel_size * kernel_size);
+                check_source_location(32, 32, kernel_size, kernel_size, 0);
+                check_source_location(32, 32, kernel_size, 0, kernel_size);
+            end
+            if (case_count != 204800)
+                $fatal(1, "LOCATION coverage: expected 204800 legal combinations, got %0d", case_count);
+
+            for (kernel_size = 0; kernel_size < 256; kernel_size = kernel_size + 1)
+                if (kernel_size != 3 && kernel_size != 4 && kernel_size != 5)
+                    check_source_location(32, 32, kernel_size, 0, 0);
+            $display("PASS: source locations, %0d legal combinations, 253 unsupported K values and six invalid taps; no SRAM/clocked MAC verification",
+                     case_count);
         end
     endtask
 
@@ -1251,6 +1958,11 @@ module barcode_height_tb #(parameter WEIGHT_ONLY = 0, parameter DECODE_ONLY = 0,
         configuration_count = 0;
         expected_config_data = 16'd0;
 
+        if (LOCATION_ONLY) begin
+            check_source_locations;
+            $finish;
+        end
+
         if (DECODE_ONLY) begin
             check_weight_decode;
             $finish;
@@ -1486,10 +2198,241 @@ module barcode_height_tb #(parameter WEIGHT_ONLY = 0, parameter DECODE_ONLY = 0,
     end
 endmodule
 
-module public_config_tb;
+module public_config_tb #(
+    parameter VERIFY_FIRST = 0,
+    parameter VERIFY_OUTPUT = 0,
+    parameter VERIFY_IMAGE = 0
+);
     testbed u_testbed();
     integer configuration_count = 0;
     reg [15:0] captured_config;
+    integer accepted_weight_words = 0;
+    integer accepted_starts = 0;
+    integer first_results = 0;
+    integer first_outputs = 0;
+    reg output_due = 1'b0;
+    reg [7:0] expected_output_data;
+    reg [7:0] held_output_data;
+    reg [11:0] expected_output_addr;
+    reg [11:0] held_output_addr;
+    integer point_cycles = 0;
+    integer point_requests = 0;
+    integer point_responses = 0;
+    integer reference_sum;
+    integer reference_result;
+    integer terminal_index;
+
+    function integer image_point_sum;
+        input integer output_index;
+        integer kernel_size;
+        integer padding;
+        integer term_index;
+        integer source_row;
+        integer source_col;
+        integer raw_weight;
+        integer signed_weight;
+        begin
+            kernel_size = captured_config[15:8];
+            padding = (kernel_size == 5) ? 2 : 1;
+            image_point_sum = 0;
+            for (term_index = 0; term_index < kernel_size * kernel_size;
+                 term_index = term_index + 1) begin
+                raw_weight = u_testbed.weight_mem[term_index];
+                if (captured_config[7:0] == 4)
+                    raw_weight = raw_weight / 16 * 16;
+                signed_weight = raw_weight >= 128 ? raw_weight - 256 : raw_weight;
+                source_row = output_index / 64 + term_index / kernel_size - padding;
+                source_col = output_index % 64 + term_index % kernel_size - padding;
+                if (source_row >= 0 && source_row < 64 &&
+                    source_col >= 0 && source_col < 64)
+                    image_point_sum = image_point_sum +
+                        u_testbed.image_mem[source_row * 64 + source_col] * signed_weight;
+            end
+        end
+    endfunction
+
+    function integer image_point_result;
+        input integer sum;
+        integer rounded;
+        begin
+            rounded = sum < 0 ? -((-sum + 64) / 128) : (sum + 64) / 128;
+            image_point_result = rounded < 0 ? 0 : (rounded > 255 ? 255 : rounded);
+        end
+    endfunction
+
+    always @(posedge u_testbed.clk) begin
+        if (VERIFY_FIRST && u_testbed.rst_n === 1'b1) begin
+            output_due = u_testbed.u_core.mac_result_valid;
+            if (output_due) begin
+                expected_output_data = u_testbed.u_core.mac_result;
+                expected_output_addr = {u_testbed.u_core.mac_output_row,
+                                        u_testbed.u_core.mac_output_col};
+                if (VERIFY_IMAGE) begin
+                    reference_sum = image_point_sum(first_outputs);
+                    reference_result = image_point_result(reference_sum);
+                    if (u_testbed.u_core.mac_sum !== reference_sum ||
+                        expected_output_data !== reference_result ||
+                        expected_output_addr !== first_outputs ||
+                        point_requests != captured_config[15:8] * captured_config[15:8] ||
+                        point_responses != point_requests)
+                        $fatal(1, "Image result/tap count failed at output %0d", first_outputs);
+                end
+            end
+            if (u_testbed.in_valid && u_testbed.in_ready &&
+                u_testbed.u_core.image_loaded)
+                accepted_weight_words = accepted_weight_words + 1;
+            if (u_testbed.u_core.mac_start === 1'bx)
+                $fatal(1, "Public first-point start is unknown");
+            if (u_testbed.u_core.mac_start) begin
+                if (u_testbed.u_core.tap_sram_owned !== 1'b1 ||
+                    u_testbed.u_core.mac_busy !== 1'b0 ||
+                    u_testbed.u_core.point_state !== u_testbed.u_core.POINT_START ||
+                    accepted_starts != (VERIFY_IMAGE ? first_outputs : 0))
+                    $fatal(1, "Public first-point start is early or repeated");
+                if (VERIFY_IMAGE &&
+                    (u_testbed.u_core.mac_output_row !== first_outputs / 64 ||
+                     u_testbed.u_core.mac_output_col !== first_outputs % 64 ||
+                     first_outputs >= 4096))
+                    $fatal(1, "Image start coordinates/count failed; fill TODO POINT 2-6");
+                accepted_starts = accepted_starts + 1;
+                point_requests = 0;
+                point_responses = 0;
+            end
+            if (VERIFY_IMAGE) begin
+                if (u_testbed.u_core.tap_request_valid && u_testbed.u_core.tap_request_ready)
+                    point_requests = point_requests + 1;
+                if (u_testbed.u_core.mac_busy && u_testbed.u_core.mac_pixel_valid)
+                    point_responses = point_responses + 1;
+                if (u_testbed.u_core.mac_busy &&
+                    {u_testbed.u_core.mac_output_row, u_testbed.u_core.mac_output_col}
+                    !== first_outputs)
+                    $fatal(1, "Image coordinates changed before result; fill TODO POINT 1");
+                if (u_testbed.u_core.mac_start || output_due)
+                    point_cycles = 0;
+                else if (u_testbed.u_core.tap_sram_owned)
+                    point_cycles = point_cycles + 1;
+                if (point_cycles > 180)
+                    $fatal(1, "Image controller stalled after %0d outputs; fill TODO POINT 1", first_outputs);
+            end
+            #1;
+            if (u_testbed.u_core.mac_result_valid)
+                first_results = first_results + 1;
+            if (VERIFY_OUTPUT && output_due) begin
+                if ({u_testbed.out_valid4, u_testbed.out_valid3,
+                     u_testbed.out_valid2, u_testbed.out_valid1} !== 4'b0001)
+                    $fatal(1, "Public first output missing or invalid; fill TODO OUTPUT 1");
+                if (u_testbed.out_data1 !== expected_output_data)
+                    $fatal(1, "Public first output data mismatch; fill TODO OUTPUT 2");
+                if (u_testbed.out_addr1 !== (VERIFY_IMAGE ? expected_output_addr : 12'd0))
+                    $fatal(1, "Public first output address mismatch; fill TODO OUTPUT 3");
+            end else if (VERIFY_OUTPUT && u_testbed.u_core.weights_loaded &&
+                         {u_testbed.out_valid4, u_testbed.out_valid3,
+                          u_testbed.out_valid2, u_testbed.out_valid1} !== 4'b0000) begin
+                $fatal(1, "Public first output is early, repeated or lasts multiple cycles");
+            end
+            if (VERIFY_IMAGE && u_testbed.exe_finish) begin
+                if (accepted_starts != 4096 || first_results != 4096 ||
+                    first_outputs != 4096 || u_testbed.output_writes != 4096 ||
+                    u_testbed.protocol_errors != 0 || configuration_count != 1 ||
+                    u_testbed.u_core.point_state !== u_testbed.u_core.POINT_DONE ||
+                    u_testbed.u_core.mac_busy !== 1'b0 ||
+                    u_testbed.u_core.tap_pending !== 1'b0 ||
+                    u_testbed.u_core.mac_start !== 1'b0 ||
+                    u_testbed.u_core.sram_cen !== 1'b1 ||
+                    {u_testbed.out_valid4, u_testbed.out_valid3,
+                     u_testbed.out_valid2, u_testbed.out_valid1} !== 4'b0000)
+                    $fatal(1, "Image finish is early or not idle; fill TODO POINT 2");
+                for (terminal_index = 0; terminal_index < 4096; terminal_index = terminal_index + 1) begin
+                    if (u_testbed.u_core.u_image_sram.mem[terminal_index] !==
+                        u_testbed.image_mem[terminal_index] ||
+                        u_testbed.out_mem[terminal_index] !==
+                        image_point_result(image_point_sum(terminal_index)))
+                        $fatal(1, "Image memory/output capture failed at %0d", terminal_index);
+                end
+                $display("PASS: image walk K=%0d W=%0d, 4096 ordered starts/results/port-1 writes, independent row-major reference, all image bytes intact, delayed finish; official golden not checked",
+                         captured_config[15:8], captured_config[7:0]);
+                $finish;
+            end
+        end
+    end
+
+    task verify_public_first_point;
+        integer kernel_size;
+        integer expected_terms;
+        integer term_index;
+        integer source_row;
+        integer source_col;
+        integer padding;
+        integer raw_weight;
+        integer signed_weight;
+        integer expected_sum;
+        integer expected_result;
+        integer image_index;
+        begin
+            kernel_size = captured_config[15:8];
+            expected_terms = kernel_size * kernel_size;
+            padding = (kernel_size == 5) ? 2 : 1;
+            wait (u_testbed.u_core.weights_loaded === 1'b1);
+            #2;
+            if (u_testbed.u_core.weight_total !== expected_terms ||
+                u_testbed.u_core.weight_count !== expected_terms ||
+                accepted_weight_words != (expected_terms + 3) / 4)
+                $fatal(1, "Public weight count or accepted-word count failed");
+            expected_sum = 0;
+            for (term_index = 0; term_index < expected_terms;
+                 term_index = term_index + 1) begin
+                if (u_testbed.u_core.weight_mem[term_index] !==
+                    u_testbed.weight_mem[term_index])
+                    $fatal(1, "Public received weight mismatch at %0d", term_index);
+                raw_weight = u_testbed.weight_mem[term_index];
+                if (captured_config[7:0] == 4)
+                    raw_weight = (raw_weight / 16) * 16;
+                signed_weight = (raw_weight >= 128) ? raw_weight - 256 : raw_weight;
+                source_row = term_index / kernel_size - padding;
+                source_col = term_index % kernel_size - padding;
+                if (source_row >= 0 && source_col >= 0 &&
+                    source_row < 64 && source_col < 64)
+                    expected_sum = expected_sum +
+                        u_testbed.image_mem[source_row * 64 + source_col] * signed_weight;
+            end
+            expected_result = (expected_sum < 0)
+                ? -((-expected_sum + 64) / 128) : (expected_sum + 64) / 128;
+            if (expected_result < 0)
+                expected_result = 0;
+            else if (expected_result > 255)
+                expected_result = 255;
+            wait (u_testbed.u_core.mac_result_valid === 1'b1);
+            #2;
+            if (u_testbed.u_core.mac_sum !== expected_sum ||
+                u_testbed.u_core.mac_result !== expected_result ||
+                u_testbed.u_core.mac_term_index !== expected_terms - 1 ||
+                u_testbed.u_core.mac_output_row !== 6'd0 ||
+                u_testbed.u_core.mac_output_col !== 6'd0)
+                $fatal(1, "Public first-point sum/result/location failed, expected sum=%0d result=%0d",
+                       expected_sum, expected_result);
+            wait (u_testbed.weights_done === 1'b1);
+            if (VERIFY_OUTPUT) begin
+                wait (u_testbed.out_valid1 === 1'b1);
+                @(negedge u_testbed.clk);
+            end
+            #2;
+            if (VERIFY_OUTPUT && (first_outputs != 1 ||
+                held_output_data !== expected_result ||
+                u_testbed.output_writes != 1 ||
+                u_testbed.out_mem[0] !== expected_result))
+                $fatal(1, "Public first output count or independently computed result failed");
+            if (accepted_starts != 1 || first_results != 1 ||
+                u_testbed.u_core.mac_busy !== 1'b0 ||
+                u_testbed.u_core.tap_pending !== 1'b0 ||
+                u_testbed.u_core.sram_cen !== 1'b1 ||
+                u_testbed.in_valid !== 1'b0 || u_testbed.in_ready !== 1'b0)
+                $fatal(1, "Public first point repeated or did not become idle");
+            for (image_index = 0; image_index < 4096; image_index = image_index + 1)
+                if (u_testbed.u_core.u_image_sram.mem[image_index] !==
+                    u_testbed.image_mem[image_index])
+                    $fatal(1, "Public image changed at %0d", image_index);
+        end
+    endtask
 
     always @(negedge u_testbed.clk) begin
         #1;
@@ -1497,9 +2440,27 @@ module public_config_tb;
             case ({u_testbed.out_valid4, u_testbed.out_valid3,
                    u_testbed.out_valid2, u_testbed.out_valid1})
                 4'b0000: begin
-                    if (configuration_count != 0 &&
+                    if (first_outputs != 0) begin
+                        if (u_testbed.out_data1 !== held_output_data ||
+                            u_testbed.out_addr1 !== held_output_addr ||
+                            u_testbed.out_data2 !== captured_config[7:0])
+                            $fatal(1, "Public first output changed without valid");
+                    end else if (configuration_count != 0 &&
                         {u_testbed.out_data1, u_testbed.out_data2} !== captured_config)
                         $fatal(1, "Public configuration changed without valid");
+                end
+                4'b0001: begin
+                    if (!VERIFY_FIRST || !output_due ||
+                        configuration_count != 1 || (!VERIFY_IMAGE && first_outputs != 0) ||
+                        u_testbed.u_core.weights_loaded !== 1'b1 ||
+                        u_testbed.in_valid !== 1'b0 ||
+                        u_testbed.out_data1 !== expected_output_data ||
+                        u_testbed.out_addr1 !== (VERIFY_IMAGE ? first_outputs : 0) ||
+                        u_testbed.out_data2 !== captured_config[7:0])
+                        $fatal(1, "Public first output timing, count, data or address failed");
+                    first_outputs = first_outputs + 1;
+                    held_output_data = u_testbed.out_data1;
+                    held_output_addr = u_testbed.out_addr1;
                 end
                 4'b0011: begin
                     configuration_count = configuration_count + 1;
@@ -1526,15 +2487,336 @@ module public_config_tb;
         wait (u_testbed.u_core.scan_done === 1'b1);
         repeat (4) @(negedge u_testbed.clk);
         #2;
+        if (VERIFY_IMAGE) begin
+            wait (u_testbed.exe_finish === 1'b1);
+            #3;
+            $fatal(1, "Image finish was not validated by the monitor");
+        end
+        if (VERIFY_FIRST)
+            verify_public_first_point;
         if (configuration_count != 1 || u_testbed.protocol_errors != 0)
             $fatal(1, "Public configuration count or protocol check failed");
-        $display("PASS: public configuration only, K=%0d W=%0d, one-cycle valid, scan drained, finish=0",
-                 captured_config[15:8], captured_config[7:0]);
+        if (VERIFY_OUTPUT)
+            $display("PASS: public first-output prefix, K=%0d W=%0d, one port-1 write at address zero, next-edge timing and independent result; later points not checked",
+                     captured_config[15:8], captured_config[7:0]);
+        else if (VERIFY_FIRST)
+            $display("PASS: public first-point pipeline, K=%0d W=%0d, real configuration/weight input, one start/result, independent sum and intact image",
+                     captured_config[15:8], captured_config[7:0]);
+        else
+            $display("PASS: public configuration only, K=%0d W=%0d, one-cycle valid, scan drained, finish=0",
+                     captured_config[15:8], captured_config[7:0]);
         $finish;
     end
 
     initial begin
-        #100000;
+        #(VERIFY_IMAGE ? 2400000 : 100000);
         $fatal(1, "Timeout waiting for public configuration validation");
+    end
+endmodule
+
+module public_first_point_tb;
+    public_config_tb #(.VERIFY_FIRST(1)) u_test ();
+endmodule
+
+module public_first_output_tb;
+    public_config_tb #(.VERIFY_FIRST(1), .VERIFY_OUTPUT(1)) u_test ();
+endmodule
+
+module public_image_walk_tb;
+    public_config_tb #(.VERIFY_FIRST(1), .VERIFY_OUTPUT(1), .VERIFY_IMAGE(1)) u_test ();
+endmodule
+
+module integrated_reset_tb;
+    reg clk = 1'b0;
+    reg rst_n = 1'b1;
+    reg in_valid = 1'b0;
+    reg [31:0] in_data = 32'd0;
+    wire in_ready;
+    wire [7:0] out_data1, out_data2, out_data3, out_data4;
+    wire [11:0] out_addr1, out_addr2, out_addr3, out_addr4;
+    wire out_valid1, out_valid2, out_valid3, out_valid4;
+    wire exe_finish;
+    reg [7:0] image_mem [0:4095];
+    reg [7:0] weight_mem [0:24];
+    reg [7:0] golden_mem [0:4095];
+    reg [7:0] reset_snapshot [0:4095];
+    reg image_present = 1'b0;
+    reg result_due = 1'b0;
+    integer selected_k = 0;
+    integer selected_w = 0;
+    integer configuration_count = 0;
+    integer start_count = 0;
+    integer result_count = 0;
+    integer output_count = 0;
+    integer weight_words = 0;
+    integer scenario;
+    integer interrupt_phase;
+    integer hold_cycle;
+    integer recovered_images = 0;
+
+    core u_core (
+        .i_clk(clk), .i_rst_n(rst_n), .i_in_valid(in_valid), .i_in_data(in_data),
+        .o_in_ready(in_ready),
+        .o_out_data1(out_data1), .o_out_data2(out_data2),
+        .o_out_data3(out_data3), .o_out_data4(out_data4),
+        .o_out_addr1(out_addr1), .o_out_addr2(out_addr2),
+        .o_out_addr3(out_addr3), .o_out_addr4(out_addr4),
+        .o_out_valid1(out_valid1), .o_out_valid2(out_valid2),
+        .o_out_valid3(out_valid3), .o_out_valid4(out_valid4),
+        .o_exe_finish(exe_finish)
+    );
+
+    always #2.5 clk = !clk;
+
+    always @(posedge clk) begin
+        if (rst_n) begin
+            result_due = u_core.mac_result_valid;
+            if (in_valid && in_ready && u_core.image_loaded)
+                weight_words = weight_words + 1;
+            if (u_core.mac_start) begin
+                if (configuration_count != 1 || !u_core.weights_loaded ||
+                    u_core.point_state !== u_core.POINT_START ||
+                    u_core.mac_busy !== 1'b0 || start_count != output_count ||
+                    u_core.mac_output_row !== output_count / 64 ||
+                    u_core.mac_output_col !== output_count % 64)
+                    $fatal(1, "Reset recovery start/coordinate failed, scenario=%0d", scenario);
+                start_count = start_count + 1;
+            end
+            #0.25;
+            if (u_core.mac_result_valid)
+                result_count = result_count + 1;
+            if (u_core.weights_loaded && configuration_count == 1 &&
+                out_valid1 !== result_due)
+                $fatal(1, "Reset recovery stale/missing result pulse");
+            if (exe_finish && (output_count != 4096 || start_count != 4096 ||
+                               result_count != 4096))
+                $fatal(1, "Reset recovery finish before complete new image");
+        end
+    end
+
+    always @(negedge clk) begin
+        #0.1;
+        if (rst_n) begin
+            if (in_valid && {out_valid4, out_valid3, out_valid2, out_valid1} !== 4'b0000)
+                $fatal(1, "Reset recovery input/output overlap");
+            case ({out_valid4, out_valid3, out_valid2, out_valid1})
+                4'b0000: begin end
+                4'b0011: begin
+                    if (configuration_count != 0 || out_data1 !== selected_k ||
+                        out_data2 !== selected_w || out_data3 !== 8'd0 ||
+                        out_data4 !== 8'd0)
+                        $fatal(1, "Reset recovery configuration mismatch or duplicate");
+                    configuration_count = configuration_count + 1;
+                end
+                4'b0001: begin
+                    if (configuration_count != 1 || output_count >= 4096 ||
+                        out_addr1 !== output_count ||
+                        out_data1 !== golden_mem[output_count] ||
+                        out_data2 !== selected_w ||
+                        result_count != output_count + 1 ||
+                        start_count != output_count + 1)
+                        $fatal(1, "Reset recovery golden/address/count failed, scenario=%0d addr=%0d got=%0d expected=%0d",
+                               scenario, output_count, out_data1, golden_mem[output_count]);
+                    output_count = output_count + 1;
+                end
+                default: $fatal(1, "Reset recovery invalid/unknown output valids");
+            endcase
+        end
+    end
+
+    task reset_and_check;
+        integer image_index;
+        begin
+            if (image_present)
+                for (image_index = 0; image_index < 4096; image_index = image_index + 1)
+                    reset_snapshot[image_index] = u_core.u_image_sram.mem[image_index];
+            rst_n = 1'b0;
+            in_valid = 1'b0;
+            in_data = 32'd0;
+            configuration_count = 0;
+            start_count = 0;
+            result_count = 0;
+            output_count = 0;
+            weight_words = 0;
+            result_due = 1'b0;
+            #0.25;
+            if (u_core.point_state !== u_core.POINT_WAIT ||
+                {u_core.mac_output_row, u_core.mac_output_col} !== 12'd0 ||
+                u_core.mac_busy !== 1'b0 || u_core.tap_pending !== 1'b0 ||
+                u_core.mac_result_valid !== 1'b0 || u_core.mac_result !== 8'd0 ||
+                u_core.mac_sum !== 21'sd0 || u_core.mac_term_index !== 5'd0 ||
+                {u_core.tap_row, u_core.tap_col} !== 6'd0 ||
+                u_core.u_source_reader.state !== u_core.u_source_reader.IDLE ||
+                u_core.tap_pixel_valid !== 1'b0 ||
+                u_core.image_loaded !== 1'b0 || u_core.weights_loaded !== 1'b0 ||
+                u_core.config_sent !== 1'b0 || u_core.word_pending !== 1'b0 ||
+                u_core.read_pending !== 1'b0 || u_core.scan_done !== 1'b0 ||
+                u_core.mac_start !== 1'b0 || u_core.tap_request_valid !== 1'b0 ||
+                u_core.tap_request_ready !== 1'b0 || u_core.sram_cen !== 1'b1 ||
+                u_core.sram_wen !== 1'b1 || in_ready !== 1'b0 ||
+                {out_valid4, out_valid3, out_valid2, out_valid1, exe_finish} !== 5'd0 ||
+                {out_data1, out_data2, out_data3, out_data4} !== 32'd0 ||
+                {out_addr1, out_addr2, out_addr3, out_addr4} !== 48'd0)
+                $fatal(1, "Asynchronous integrated reset failed before next clock edge");
+            if (image_present)
+                for (image_index = 0; image_index < 4096; image_index = image_index + 1)
+                    if (u_core.u_image_sram.mem[image_index] !== reset_snapshot[image_index])
+                        $fatal(1, "Reset must disable SRAM, not clear its contents");
+            repeat (2) @(negedge clk);
+            #0.25;
+            rst_n = 1'b1;
+            repeat (4) begin
+                @(negedge clk);
+                #0.25;
+                if (u_core.mac_start !== 1'b0 || u_core.mac_busy !== 1'b0 ||
+                    u_core.tap_pending !== 1'b0 || u_core.tap_pixel_valid !== 1'b0 ||
+                    u_core.mac_result_valid !== 1'b0 ||
+                    u_core.tap_request_valid !== 1'b0 || u_core.sram_cen !== 1'b1 ||
+                    {out_valid4, out_valid3, out_valid2, out_valid1, exe_finish} !== 5'd0)
+                    $fatal(1, "Old transaction survived reset before new input");
+            end
+        end
+    endtask
+
+    task send_reset_word;
+        input [31:0] word_value;
+        integer wait_cycles;
+        begin
+            @(negedge clk);
+            #0.25;
+            in_valid = 1'b1;
+            in_data = word_value;
+            wait_cycles = 0;
+            @(posedge clk);
+            while (in_ready !== 1'b1 && wait_cycles < 30) begin
+                wait_cycles = wait_cycles + 1;
+                @(posedge clk);
+            end
+            if (in_ready !== 1'b1)
+                $fatal(1, "Reset recovery input handshake timeout");
+            @(negedge clk);
+            #0.25;
+            in_valid = 1'b0;
+            in_data = 32'd0;
+        end
+    endtask
+
+    task load_reset_pattern;
+        input integer pattern_number;
+        integer image_index;
+        integer weight_index;
+        integer term_count;
+        begin
+            selected_k = (pattern_number + 1) / 2 + 2;
+            selected_w = pattern_number % 2 ? 4 : 8;
+            term_count = selected_k * selected_k;
+            $readmemh($sformatf("../00_TESTBED/PATTERNS/image_tb%0d.dat", pattern_number), image_mem);
+            $readmemh($sformatf("../00_TESTBED/PATTERNS/weight_tb%0d.dat", pattern_number), weight_mem, 0, term_count - 1);
+            $readmemh($sformatf("../00_TESTBED/PATTERNS/golden_tb%0d.dat", pattern_number), golden_mem);
+            for (image_index = 0; image_index < 4096; image_index = image_index + 4)
+                send_reset_word({image_mem[image_index], image_mem[image_index + 1],
+                                 image_mem[image_index + 2], image_mem[image_index + 3]});
+            wait (configuration_count == 1);
+            for (weight_index = 0; weight_index < term_count; weight_index = weight_index + 4)
+                send_reset_word({weight_mem[weight_index],
+                                 weight_index + 1 < term_count ? weight_mem[weight_index + 1] : 8'd0,
+                                 weight_index + 2 < term_count ? weight_mem[weight_index + 2] : 8'd0,
+                                 weight_index + 3 < term_count ? weight_mem[weight_index + 3] : 8'd0});
+            wait (u_core.weights_loaded === 1'b1);
+            #0.25;
+            if (weight_words != (term_count + 3) / 4 || u_core.weight_count !== term_count)
+                $fatal(1, "Reset recovery weight handshake count failed");
+            for (weight_index = 0; weight_index < term_count; weight_index = weight_index + 1)
+                if (u_core.weight_mem[weight_index] !== weight_mem[weight_index])
+                    $fatal(1, "Reset recovery stale weight at index %0d", weight_index);
+            for (image_index = 0; image_index < 4096; image_index = image_index + 1)
+                if (u_core.u_image_sram.mem[image_index] !== image_mem[image_index])
+                    $fatal(1, "Reset recovery image reload failed at %0d", image_index);
+            image_present = 1'b1;
+        end
+    endtask
+
+    task wait_for_interrupt;
+        input integer phase;
+        integer wait_cycles;
+        reg reached;
+        begin
+            reached = 1'b0;
+            wait_cycles = 0;
+            while (!reached && wait_cycles < 6000) begin
+                @(posedge clk);
+                #0.5;
+                wait_cycles = wait_cycles + 1;
+                case (phase)
+                    0: reached = output_count >= 1 && u_core.tap_pending === 1'b1 &&
+                                 u_core.u_source_reader.state === u_core.u_source_reader.READ;
+                    1: reached = u_core.mac_busy === 1'b1 && u_core.mac_sum != 0 &&
+                                 u_core.mac_term_index > 0 &&
+                                 u_core.mac_term_index < u_core.weight_total - 1;
+                    2: reached = output_count >= 1 &&
+                                 u_core.point_state === u_core.POINT_START &&
+                                 u_core.mac_busy === 1'b0 && u_core.mac_start === 1'b1;
+                    default: $fatal(1, "Unknown reset interruption phase");
+                endcase
+            end
+            if (!reached)
+                $fatal(1, "Reset interruption coverage timeout, phase=%0d scan_done=%b starts=%0d outputs=%0d",
+                       phase, u_core.scan_done, start_count, output_count);
+            $display("CHECK: interrupt tb%0d phase=%0d output=%0d index=%0d sum=%0d at %0t",
+                     scenario, phase, output_count, u_core.mac_term_index, u_core.mac_sum, $time);
+        end
+    endtask
+
+    task verify_recovered_image;
+        integer image_index;
+        reg [7:0] held_data;
+        begin
+            wait (exe_finish === 1'b1);
+            #0.5;
+            if (configuration_count != 1 || start_count != 4096 ||
+                result_count != 4096 || output_count != 4096)
+                $fatal(1, "Recovered image incomplete");
+            held_data = out_data1;
+            for (image_index = 0; image_index < 4096; image_index = image_index + 1)
+                if (u_core.u_image_sram.mem[image_index] !== image_mem[image_index])
+                    $fatal(1, "Recovered convolution modified image SRAM");
+            for (hold_cycle = 0; hold_cycle < 20; hold_cycle = hold_cycle + 1) begin
+                @(negedge clk);
+                #0.5;
+                if (exe_finish !== 1'b1 || u_core.point_state !== u_core.POINT_DONE ||
+                    u_core.mac_busy !== 1'b0 || u_core.tap_pending !== 1'b0 ||
+                    u_core.mac_start !== 1'b0 || u_core.tap_request_valid !== 1'b0 ||
+                    u_core.sram_cen !== 1'b1 || in_ready !== 1'b0 ||
+                    {out_valid4, out_valid3, out_valid2, out_valid1} !== 4'd0 ||
+                    out_addr1 !== 12'd4095 || out_data1 !== held_data ||
+                    start_count != 4096 || result_count != 4096 || output_count != 4096)
+                    $fatal(1, "DONE must hold finish/data and remain idle after reset recovery");
+            end
+            recovered_images = recovered_images + 1;
+            $display("PASS: reset tb%0d -> tb%0d, phase=%0d, 4096 ordered golden outputs and 20 DONE idle cycles",
+                     scenario, 7 - scenario, interrupt_phase);
+        end
+    endtask
+
+    initial begin
+        #0.5;
+        for (scenario = 1; scenario <= 6; scenario = scenario + 1) begin
+            reset_and_check;
+            load_reset_pattern(scenario);
+            interrupt_phase = (scenario - 1) % 3;
+            wait_for_interrupt(interrupt_phase);
+            reset_and_check;
+            load_reset_pattern(7 - scenario);
+            verify_recovered_image;
+        end
+        if (recovered_images != 6)
+            $fatal(1, "Reset recovery did not cover all six modes");
+        $display("PASS: integrated asynchronous reset, six mode-changing reloads, SRAM wait/MAC partial sum/point boundary interruptions, 24576 recovered golden outputs, no internal force");
+        $finish;
+    end
+
+    initial begin
+        #12000000;
+        $fatal(1, "Integrated reset/recovery watchdog");
     end
 endmodule

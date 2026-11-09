@@ -411,3 +411,224 @@ module loader_tb;
         $finish;
     end
 endmodule
+
+module pixel_reader_tb;
+    reg clk, rst_n;
+    reg request_valid, inside_image;
+    reg [11:0] source_addr;
+    wire request_ready;
+    wire reader_cen, reader_wen;
+    wire [11:0] reader_addr;
+    wire pixel_valid;
+    wire [7:0] pixel_data, sram_q;
+    reg preload_active;
+    reg [11:0] preload_addr;
+    reg [7:0] preload_data;
+    integer address_index;
+    integer read_count;
+    integer response_count;
+
+    function [7:0] reference_pixel;
+        input integer address;
+        begin
+            reference_pixel = (address * 37 + address / 256 + 19) % 256;
+        end
+    endfunction
+
+    source_pixel_reader u_reader (
+        .i_clk(clk), .i_rst_n(rst_n),
+        .i_request_valid(request_valid), .i_inside_image(inside_image),
+        .i_source_addr(source_addr), .i_sram_q(sram_q),
+        .o_request_ready(request_ready),
+        .o_sram_cen(reader_cen), .o_sram_wen(reader_wen), .o_sram_addr(reader_addr),
+        .o_pixel_valid(pixel_valid), .o_pixel_data(pixel_data)
+    );
+
+    sram_4096x8 u_sram (
+        .CLK(clk),
+        .CEN(preload_active ? 1'b0 : reader_cen),
+        .WEN(preload_active ? 1'b0 : reader_wen),
+        .A(preload_active ? preload_addr : reader_addr),
+        .D(preload_data), .Q(sram_q)
+    );
+
+    initial begin
+        clk = 1'b0;
+        forever #5 clk = ~clk;
+    end
+
+    always @(posedge clk) begin
+        if (!preload_active && rst_n && reader_cen === 1'b0) begin
+            if (reader_wen !== 1'b1)
+                $fatal(1, "READER must never write SRAM; check WEN TODO");
+            read_count = read_count + 1;
+        end
+        #1;
+        if (rst_n && pixel_valid === 1'b1)
+            response_count = response_count + 1;
+    end
+
+    task check_reset;
+        begin
+            if ({request_ready, reader_cen, reader_wen, reader_addr,
+                 pixel_valid, pixel_data} !== {1'b0, 1'b1, 1'b1, 12'd0, 1'b0, 8'd0})
+                $fatal(1, "READER reset: ready=0 CEN=1 WEN=1 address/data/valid=0 required; check TODOs");
+        end
+    endtask
+
+    task check_read;
+        input [11:0] address;
+        integer reads_before;
+        integer responses_before;
+        reg [7:0] expected_data;
+        begin
+            expected_data = reference_pixel(address);
+            reads_before = read_count;
+            responses_before = response_count;
+            @(negedge clk);
+            request_valid = 1'b1;
+            inside_image = 1'b1;
+            source_addr = address;
+            if (request_ready !== 1'b1)
+                $fatal(1, "READER idle must accept a request");
+            @(posedge clk);
+            #2;
+            if (pixel_valid !== 1'b0 || request_ready !== 1'b0 ||
+                reader_cen !== 1'b0 || reader_wen !== 1'b1 || reader_addr !== address)
+                $fatal(1, "READER request address=%0d: expected latched address, busy, CEN=0 WEN=1 and no early pixel", address);
+
+            @(negedge clk);
+            source_addr = address ^ 12'hfff;
+            inside_image = 1'b0;
+            @(posedge clk);
+            #2;
+            if (pixel_valid !== 1'b0 || request_ready !== 1'b0 || reader_cen !== 1'b1 ||
+                reader_addr !== address || read_count != reads_before + 1)
+                $fatal(1, "READER SRAM acceptance: exactly one read, original address held, no same-edge response");
+
+            @(negedge clk);
+            request_valid = 1'b0;
+            @(posedge clk);
+            #2;
+            if (pixel_valid !== 1'b1 || pixel_data !== expected_data ||
+                request_ready !== 1'b1 || reader_cen !== 1'b1 ||
+                response_count != responses_before + 1)
+                $fatal(1, "READER address=%0d: expected pixel=%0d at capture edge, got valid=%b pixel=%0d",
+                       address, expected_data, pixel_valid, pixel_data);
+
+            @(posedge clk);
+            #2;
+            if (pixel_valid !== 1'b0 || pixel_data !== expected_data ||
+                read_count != reads_before + 1 || response_count != responses_before + 1)
+                $fatal(1, "READER idle gap: response must pulse once, hold data and ignore busy requests");
+        end
+    endtask
+
+    task check_padding;
+        integer reads_before;
+        integer responses_before;
+        begin
+            reads_before = read_count;
+            responses_before = response_count;
+            @(negedge clk);
+            request_valid = 1'b1;
+            inside_image = 1'b0;
+            source_addr = 12'd4095;
+            @(posedge clk);
+            #2;
+            if (pixel_valid !== 1'b1 || pixel_data !== 8'd0 ||
+                request_ready !== 1'b1 || reader_cen !== 1'b1 || reader_wen !== 1'b1 ||
+                read_count != reads_before || response_count != responses_before + 1)
+                $fatal(1, "READER padding: zero pixel, one response and no SRAM read required");
+            @(negedge clk);
+            request_valid = 1'b0;
+            @(posedge clk);
+            #2;
+            if (pixel_valid !== 1'b0 || pixel_data !== 8'd0 || read_count != reads_before)
+                $fatal(1, "READER padding response must not repeat in idle");
+        end
+    endtask
+
+    task interrupt_read;
+        input after_sram_acceptance;
+        integer responses_before;
+        begin
+            responses_before = response_count;
+            @(negedge clk);
+            request_valid = 1'b1;
+            inside_image = 1'b1;
+            source_addr = 12'd66;
+            @(posedge clk);
+            #2;
+            if (after_sram_acceptance) begin
+                @(negedge clk);
+                request_valid = 1'b0;
+                @(posedge clk);
+                #2;
+            end
+            rst_n = 1'b0;
+            request_valid = 1'b0;
+            #1;
+            check_reset;
+            repeat (2) begin
+                @(posedge clk);
+                #2;
+                check_reset;
+            end
+            @(negedge clk);
+            rst_n = 1'b1;
+            @(posedge clk);
+            #2;
+            if (request_ready !== 1'b1 || pixel_valid !== 1'b0 ||
+                response_count != responses_before)
+                $fatal(1, "READER reset must cancel the pending response");
+            check_read(12'd4095);
+        end
+    endtask
+
+    initial begin
+        rst_n = 1'b1;
+        request_valid = 1'b0;
+        inside_image = 1'b0;
+        source_addr = 12'd0;
+        preload_active = 1'b1;
+        preload_addr = 12'd0;
+        preload_data = reference_pixel(0);
+        read_count = 0;
+        response_count = 0;
+        #1;
+        rst_n = 1'b0;
+        #1;
+        check_reset;
+        for (address_index = 0; address_index < 4096; address_index = address_index + 1) begin
+            @(negedge clk);
+            preload_addr = address_index[11:0];
+            preload_data = reference_pixel(address_index);
+            @(posedge clk);
+            #2;
+        end
+        @(negedge clk);
+        preload_active = 1'b0;
+        rst_n = 1'b1;
+
+        check_read(12'd66);
+        check_padding;
+        check_read(12'd0);
+        check_padding;
+        for (address_index = 0; address_index < 4096; address_index = address_index + 1)
+            check_read(address_index[11:0]);
+        $display("PASS: reader all 4096 SRAM addresses, delayed capture, busy rejection, idle gaps and padding");
+        interrupt_read(1'b0);
+        interrupt_read(1'b1);
+        for (address_index = 0; address_index < 4096; address_index = address_index + 1)
+            if (u_sram.mem[address_index] !== reference_pixel(address_index))
+                $fatal(1, "READER corrupted SRAM at address %0d", address_index);
+        $display("PASS: reader async reset before/after SRAM acceptance, recovery and intact memory");
+        $finish;
+    end
+
+    initial begin
+        #500000;
+        $fatal(1, "READER test timed out");
+    end
+endmodule

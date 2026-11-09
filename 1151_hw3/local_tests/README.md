@@ -11,6 +11,12 @@ Phase 05 單次乘法函式通過 69,632 組合法輸入與 7 個定向案例；
 | 頂層 module | 測試檔案 | 驗證範圍與結果 |
 | --- | --- | --- |
 | `loader_tb` | [test_loader.v](test_loader.v) | 非同步 reset、輸入握手、4096-byte SRAM 寫入／讀回、pixel LSB 管線，PASS |
+| `pixel_reader_tb` | [test_loader.v](test_loader.v) | Phase 06 獨立單筆 SRAM reader，4096 地址／延遲擷取／padding／busy 拒收／idle 空拍／非同步 reset 中斷與恢復／記憶體保持全數 PASS；尚未接入 core 或 MAC |
+| `point_mac_tb` | [test_barcode_start.v](test_barcode_start.v) | Phase 06 隔離單點 MAC，四處運算修正後，六種模式／權重配對／空拍／busy 時拒絕重新 start／最後一項／結果單拍／reset 與恢復，共 13 個單點案例全數 PASS；此測試以 TB force 繞過 reader／pending，未驗收串接或正式輸出 |
+| `reader_mac_tb` | [test_barcode_start.v](test_barcode_start.v) | Phase 06 reader 回應接 MAC，三處 pending 運算完成；六種模式／100 tap（36 padding、64 SRAM 讀取）／每項單次請求／pending／sum／結果／記憶體保持全數 PASS；TB 提供來源位置、獨立 SRAM 與強制交接資格，未驗收正式 SRAM mux、座標迴圈或輸出 |
+| `tap_walk_tb` | [test_barcode_start.v](test_barcode_start.v) | 共用 reader_mac_tb 的 WALK_LOCATION 模式，四處 TAP 運算完成；六種 K/W × 六個位置，共 36 單點／600 tap 全數 PASS，涵蓋獨立位置 reference、完整 SRAM、座標保持／padding／pixel／pending／sum／結果／記憶體保持；TB 提供輸出座標、start、獨立 SRAM 與強制交接資格，不 force 來源位置或 pixel，不驗收正式 SRAM mux、自動 start、輸出迴圈或中途 reset |
+| `sram_handoff_tb` | [test_barcode_start.v](test_barcode_start.v) | CORE_MEMORY 模式使用 core 內 SRAM，正式輸入載入影像；掃描期間 start 等待交接、4096 pixel／LSB／管線尾端、缺權重拒絕交接、mux、結果與影像保持，共 37 單點／609 tap 全數 PASS；不 force 授權、Q、mux 或 pixel。TB 提供模式、權重與 start；不驗收正式配置／權重接收、自動 start、輸出或中途 reset |
+| `auto_first_point_tb` | [test_barcode_start.v](test_barcode_start.v) | AUTO_FIRST 模式使用 core SRAM 與真正自動 start，改為第一點前段驗證；新版 POINT 框架下六模式／100 tap PASS，檢查權重早到／晚到、第一點 start／結果、reset 及影像保持，之後 reset，不要求持續閒置；TB 提供模式／權重，不驗收後續點、正式配置流程、輸出或運算中途 reset |
 | `barcode_start_tb` | [test_barcode_start.v](test_barcode_start.v) | Start/K/W/Stop、六個 raw candidate、單拍 valid 與資料保持，PASS |
 | `barcode_height_tb` | [test_barcode_start.v](test_barcode_start.v) | 六種模式、連續 10 列及外部配置，22 個案例 PASS |
 | `barcode_height_tb`，`WEIGHT_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 六種 K/W 原始 byte 接收及 signed 解讀、有效數量、valid 空拍、尾端／多餘資料不寫入、影像保持及完成後控制 reset，六組 PASS；不驗收卷積 |
@@ -19,15 +25,29 @@ Phase 05 單次乘法函式通過 69,632 組合法輸入與 7 個定向案例；
 | `barcode_height_tb`，`MULTIPLY_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | unsigned pixel × signed W4／W8，全部合法輸入及 16-bit 完整乘積，PASS；不驗收累加或卷積 |
 | `barcode_height_tb`，`ACCUMULATE_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | signed 延伸、21-bit 逐次加總、9／16／25 項正負極值與交錯序列，PASS；不驗收 clock 控制或卷積 |
 | `barcode_height_tb`，`ROUND_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 半整數、0／255 邊界、負值 clamp 與全部 signed 21-bit 輸入的最終輸出，PASS；不驗收 clock 控制或卷積 |
+| `barcode_height_tb`，`LOCATION_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | Phase 06 來源座標／padding／地址，八個定向案例、204800 組合法位置、253 個不支援的 K 值及六個非法視窗 index 全數 PASS；不驗收 SRAM 或 MAC |
 | `barcode_height_tb`，`CHAIN_ONLY=1` | [test_barcode_start.v](test_barcode_start.v) | 六種 K/W × 半整數／零／抵消／負值／飽和，30 組、500 項逐項乘積／累加與最終輸出 PASS；不驗收 SRAM／clock 控制 |
 | `public_config_tb` | [test_barcode_start.v](test_barcode_start.v) 加官方 TB | 公開 tb1～tb6 配置專用 Wrapper，六組 PASS；不驗收卷積 |
+| `public_first_point_tb` | [test_barcode_start.v](test_barcode_start.v) 加官方 TB | VERIFY_FIRST 模式，無 force；檢查正式輸入、權重握手／byte、獨立 row-major sum／結果與影像保持，第一點完成即結束，不再限制後續點不能啟動；舊單次版本 tb1～tb6 PASS，新版前段模式 tb1 重測 PASS；不驗收官方 golden、正式卷積方向、結果輸出、整張影像或 finish |
+| `public_first_output_tb` | [test_barcode_start.v](test_barcode_start.v) 加官方 TB | VERIFY_FIRST／VERIFY_OUTPUT 前段模式，新版 POINT 框架下 tb1～tb6 重測全數 PASS；正式輸入無 force，第一筆在 MAC 結果後下一個上升沿從埠 1 送出，位址 0、獨立數值正確，官方 TB 捕捉一筆後主動結束；不要求 20 拍不能再啟動，不驗收後續點、官方 golden、正式卷積方向或運算中途 reset |
+| `public_image_walk_tb` | [test_barcode_start.v](test_barcode_start.v) 加官方 TB | 使用者完成 POINT 並修正後，tb1～tb6 整張影像全數 PASS；VERIFY_IMAGE 模式，正式輸入無 force，檢查 4096 個循序座標／start／結果／埠 1 位址與獨立 row-major sum／數值、每點 tap 握手數、座標保持、影像不變與最後輸出後才 finish。原 47157.5ns 停住為 X 框架歷史紀錄；此 Wrapper 不比較官方 golden，也不驗收 DONE 後長時間保持或運算中途 reset |
+| `integrated_reset_tb` | [test_barcode_start.v](test_barcode_start.v) | 獨立 driver／monitor，直接使用官方影像／權重／golden，無內部 force、不需官方 testbed。reader READ 等待、MAC 非零部分累加、兩點交接三種 reset 時機，跨 tb1→tb6、tb2→tb5、tb3→tb4、tb4→tb3、tb5→tb2、tb6→tb1；非同步清除、SRAM 快照保持、解除後無舊交易、新權重與影像重新載入、24576 筆恢復後 golden 結果、每輪 20 拍 DONE 閒置皆 PASS，8861980.5ns。初版 1000 拍等待未涵蓋掃描尾端，擴為 6000 拍後重跑 PASS；不代表所有 reset 相位已窮舉 |
+| `testbed` + `tb1`～`tb6` define | [官方 testbench.v](../00_TESTBED/testbench.v) | 使用者完成 POINT 並修正後，未使用 Wrapper，六組公開資料完整 golden 比對皆 ALL DATA PASS、Total SPEC Error: 0；每組 4096 筆結果。官方 Execution cycles：tb1／tb2=158224、tb3=270376、tb4=270384、tb5／tb6=414288；僅為 RTL TB 計數，不代表後端效能或面積 |
 | `testbed` + `tb0` define | [官方 testbench.v](../00_TESTBED/testbench.v) | 完整非法配置流程，`Total SPEC Error: 0`；不使用 Wrapper |
 
-Wrapper 是包住官方 `testbed` 的測試 module，不是模擬器，也不會強迫 RTL 輸出答案。它沿用官方影像與配置比對，再監看到掃描結束，確認不重複輸出、valid 只有一拍且合法時 finish=0，最後主動結束模擬。
+Wrapper 是包住官方 `testbed` 的測試 module，不是模擬器，也不會強迫 RTL 輸出答案。配置模式在掃描檢查後結束，第一點模式驗證前段後結束；整張影像模式則在 finish 上升時檢查最後一筆已被捕捉，於官方 TB 執行完整 golden 比對前主動結束，因此不能把 Wrapper PASS 當成官方 golden PASS。
 
 完整測試內容與公開案例命令見 [Phase 03 筆記](../../markdown/phase_03_barcode_decoding.md)。以下 SRAM smoke 記錄保留為最初的開發歷程，不代表目前整體只測了 SRAM 啟動。
 
 ## 本地功能回歸命令
+
+運算中途 reset／跨模式恢復，在 1151_hw3/01_RTL 執行：
+
+```sh
+iverilog -g2012 -Wall -s integrated_reset_tb -o /tmp/test_integrated_reset.vvp \
+  ../local_tests/test_barcode_start.v core.v ../sram_4096x8/sram_4096x8.v \
+  && vvp /tmp/test_integrated_reset.vvp
+```
 
 在 `1151_hw3` 目錄執行，產物放在 `/tmp`，不提交模擬產物。
 

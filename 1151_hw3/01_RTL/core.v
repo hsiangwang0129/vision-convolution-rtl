@@ -152,12 +152,239 @@ module core (                       //Don't modify interface
 		end
 	endfunction
 
+	function [12:0] source_pixel_location;
+		input [5:0] output_row;
+		input [5:0] output_col;
+		input [7:0] kernel_size;
+		input [2:0] kernel_row;
+		input [2:0] kernel_col;
+		reg signed [7:0] output_row_signed;
+		reg signed [7:0] output_col_signed;
+		reg signed [7:0] kernel_row_signed;
+		reg signed [7:0] kernel_col_signed;
+		reg signed [7:0] pad_signed;
+		reg signed [7:0] src_row;
+		reg signed [7:0] src_col;
+		reg inside_image;
+		reg [11:0] source_addr;
+		begin
+			output_row_signed = $signed({2'b00, output_row});
+			output_col_signed = $signed({2'b00, output_col});
+			kernel_row_signed = $signed({5'b00000, kernel_row});
+			kernel_col_signed = $signed({5'b00000, kernel_col});
+			case (kernel_size)
+				8'd3, 8'd4: pad_signed = 8'sd1;
+				8'd5: pad_signed = 8'sd2;
+				default: pad_signed = 8'sd0;
+			endcase
+
+			source_pixel_location = 13'd0;
+			src_row = 8'sd0;
+			src_col = 8'sd0;
+			inside_image = 1'b0;
+			source_addr = 12'd0;
+			if ((kernel_size == 8'd3 || kernel_size == 8'd4 || kernel_size == 8'd5) &&
+				kernel_row < kernel_size && kernel_col < kernel_size) begin
+				// 1: Use the signed row inputs and padding to compute src_row.
+				src_row = output_row_signed + kernel_row_signed - pad_signed;
+				// 2: Use the signed column inputs and padding to compute src_col.
+				src_col = output_col_signed + kernel_col_signed - pad_signed;
+				// 3: Both source coordinates must be within 0 through 63.
+				inside_image = (src_row >= 8'sd0 && src_row <= 8'sd63 &&
+								src_col >= 8'sd0 && src_col <= 8'sd63);
+				if (inside_image) begin
+					// 4: Concatenate the six row bits and six column bits.
+					source_addr = {src_row[5:0], src_col[5:0]};
+				end
+				source_pixel_location = {inside_image, source_addr};
+			end
+		end
+	endfunction
+
+	wire mac_start;
+	wire mac_pixel_valid;
+	wire [7:0] mac_pixel_data;
+	wire [7:0] mac_precision;
+	wire signed [15:0] mac_product;
+	wire signed [20:0] mac_next_sum;
+	reg mac_busy;
+	localparam [1:0] POINT_WAIT = 2'd0;
+	localparam [1:0] POINT_START = 2'd1;
+	localparam [1:0] POINT_RUN = 2'd2;
+	localparam [1:0] POINT_DONE = 2'd3;
+	reg [1:0] point_state;
+	reg [4:0] mac_term_index;
+	reg signed [20:0] mac_sum;
+	reg [7:0] mac_result;
+	reg mac_result_valid;
+	reg [7:0] mac_kernel_size;
+	reg [5:0] mac_output_row;
+	reg [5:0] mac_output_col;
+	reg [2:0] tap_row;
+	reg [2:0] tap_col;
+	reg tap_pending;
+	wire tap_sram_owned;
+	wire tap_request_valid;
+	wire tap_request_ready;
+	wire [12:0] tap_location;
+	wire tap_sram_cen;
+	wire tap_sram_wen;
+	wire [11:0] tap_sram_addr;
+	wire [7:0] tap_sram_q;
+	wire tap_pixel_valid;
+	wire [7:0] tap_pixel_data;
+
+	assign mac_start = i_rst_n && tap_sram_owned && !mac_busy &&
+					   (weight_total != 5'd0) && point_state == POINT_START;
+	// TAP 1: Call source_pixel_location with output row/col, K, and tap row/col.
+	assign tap_location = source_pixel_location(mac_output_row, mac_output_col, mac_kernel_size, tap_row, tap_col);
+	assign tap_sram_q = sram_q;
+	assign mac_pixel_valid = tap_pixel_valid && tap_pending;
+	assign mac_pixel_data = tap_pixel_data;
+	//  PENDING 1: Replace X with the condition that there is no outstanding item.
+	assign tap_request_valid = i_rst_n && tap_sram_owned && mac_busy && !tap_pending;
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			point_state <= POINT_WAIT;
+			mac_output_row <= 6'd0;
+			mac_output_col <= 6'd0;
+		end else begin
+			case (point_state)
+				POINT_WAIT: begin
+					if (tap_sram_owned && weight_total != 5'd0)
+						point_state <= POINT_START;
+				end
+				POINT_START: begin
+					if (mac_start && weights_loaded && weight_total != 5'd0)
+						point_state <= POINT_RUN;
+				end
+				POINT_RUN: begin
+					// TODO POINT 1: Advance only when the current point has a completed result.
+					if (mac_result_valid) begin
+						// TODO POINT 2: Is this output position the last point of the image?
+						if (mac_output_row == 6'd63 && mac_output_col == 6'd63) begin
+							point_state <= POINT_DONE;
+						end else begin
+							// TODO POINT 3: Is this the last column of the output row?
+							if (mac_output_col == 6'd63) begin
+								// TODO POINT 4: Move to the next output row.
+								mac_output_row <= mac_output_row + 6'd1;
+								// TODO POINT 5: Return to the first output column.
+								mac_output_col <= 6'd0;
+							end else begin
+								// TODO POINT 6: Move to the next column; keep the row.
+								mac_output_col <= mac_output_col + 6'd1;
+							end
+							point_state <= POINT_START;
+						end
+					end
+				end
+				POINT_DONE: point_state <= POINT_DONE;
+				default: point_state <= POINT_WAIT;
+			endcase
+		end
+	end
+
+	source_pixel_reader u_source_reader (
+		.i_clk (i_clk),
+		.i_rst_n (i_rst_n),
+		.i_request_valid (tap_request_valid),
+		.i_inside_image (tap_location[12]),
+		.i_source_addr (tap_location[11:0]),
+		.i_sram_q (tap_sram_q),
+		.o_request_ready (tap_request_ready),
+		.o_sram_cen (tap_sram_cen),
+		.o_sram_wen (tap_sram_wen),
+		.o_sram_addr (tap_sram_addr),
+		.o_pixel_valid (tap_pixel_valid),
+		.o_pixel_data (tap_pixel_data)
+	);
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n)
+			tap_pending <= 1'b0;
+		else if (!mac_busy)
+			tap_pending <= 1'b0;
+		else if (tap_request_valid && tap_request_ready) begin
+			//  PENDING 2: Mark the accepted item as outstanding.
+			tap_pending <= 1'b1;
+		end else if (mac_pixel_valid) begin
+			//  PENDING 3: Clear the flag when MAC consumes the response.
+			tap_pending <= 1'b0;
+		end
+	end
+
+	assign mac_precision = (track_mode == 3'd2 || track_mode == 3'd4 ||
+							  track_mode == 3'd6) ? 8'd8 : 8'd4;
+	// MAC 1: Multiply this pixel by weight_mem[mac_term_index], using mac_precision.
+	assign mac_product = multiply_pixel_weight(
+		mac_pixel_data, weight_mem[mac_term_index], mac_precision
+	);
+	// MAC 2: Add mac_product to mac_sum with the existing accumulation helper.
+	assign mac_next_sum = accumulate_product(mac_sum, mac_product);
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			mac_busy <= 1'b0;
+			mac_term_index <= 5'd0;
+			mac_sum <= 21'sd0;
+			mac_result <= 8'd0;
+			mac_result_valid <= 1'b0;
+			tap_row <= 3'd0;
+			tap_col <= 3'd0;
+		end else begin
+			mac_result_valid <= 1'b0;
+			if (!mac_busy) begin
+				if (mac_start && weights_loaded && weight_total != 5'd0) begin
+					mac_busy <= 1'b1;
+					mac_term_index <= 5'd0;
+					mac_sum <= 21'sd0;
+					tap_row <= 3'd0;
+					tap_col <= 3'd0;
+				end
+			end else if (mac_pixel_valid) begin
+				// MAC 3: Save the sum that includes this term's product.
+				mac_sum <= mac_next_sum;
+				if (mac_term_index == weight_total - 5'd1) begin
+					// MAC 4: Round/clamp the sum including the LAST product.
+					mac_result <= round_and_clamp(mac_next_sum);
+					mac_result_valid <= 1'b1;
+					mac_busy <= 1'b0;
+				end else begin
+					mac_term_index <= mac_term_index + 5'd1;
+					// TAP 2: Is the current column the last column of this kernel?
+					if (tap_col == mac_kernel_size - 8'd1) begin
+						tap_col <= 3'd0;
+						// TAP 3: Advance to the next kernel row.
+						tap_row <= tap_row + 1;
+					end else begin
+						// TAP 4: Advance to the next kernel column; keep the row.
+						tap_col <= tap_col + 1;
+					end
+				end
+			end
+		end
+	end
+
 	always @* begin
 		case (track_mode)
-			3'd1, 3'd2: weight_total = 5'd9;
-			3'd3, 3'd4: weight_total = 5'd16;
-			3'd5, 3'd6: weight_total = 5'd25;
-			default: weight_total = 5'd0;
+			3'd1, 3'd2: begin
+				weight_total = 5'd9;
+				mac_kernel_size = 8'd3;
+			end
+			3'd3, 3'd4: begin
+				weight_total = 5'd16;
+				mac_kernel_size = 8'd4;
+			end
+			3'd5, 3'd6: begin
+				weight_total = 5'd25;
+				mac_kernel_size = 8'd5;
+			end
+			default: begin
+				weight_total = 5'd0;
+				mac_kernel_size = 8'd0;
+			end
 		endcase
 	end
 
@@ -165,6 +392,8 @@ module core (                       //Don't modify interface
 	wire scan_done;
 	assign scan_done = read_finished && !read_pending &&
 					   !pixel_valid && !candidate_valid;
+	// SRAM 1: Require the scanner and its pending data to finish before handoff.
+	assign tap_sram_owned = i_rst_n && image_loaded && weights_loaded && scan_done;
 
 	always @* begin
 		candidate_mode = 3'd0;
@@ -186,9 +415,12 @@ module core (                       //Don't modify interface
 
 	assign barcode_next = {barcode_window[44:0], pixel_lsb};
 
-	assign sram_cen = !(i_rst_n && (word_pending || image_loaded));
-	assign sram_wen = !(i_rst_n && word_pending);
-	assign sram_addr = image_loaded ? read_addr : write_addr;
+	// SRAM 2: Use the reader's active-low enable while it owns SRAM.
+	assign sram_cen = tap_sram_owned ? tap_sram_cen : !(i_rst_n && (word_pending || image_loaded));
+	// SRAM 3: Select the reader's read-only WEN while it owns SRAM.
+	assign sram_wen = tap_sram_owned ? 1'b1 : !(i_rst_n && word_pending);
+	// SRAM 4: Select the reader's latched address while it owns SRAM.
+	assign sram_addr = tap_sram_owned ? tap_sram_addr : (image_loaded ? read_addr : write_addr);
 	assign sram_d = (byte_sel == 2'd0) ? word_buf[31:24] :
 					(byte_sel == 2'd1) ? word_buf[23:16] :
 					(byte_sel == 2'd2) ? word_buf[15:8] :
@@ -552,6 +784,8 @@ module core (                       //Don't modify interface
 		end else begin
 			o_out_valid1 <= 1'b0;
 			o_out_valid2 <= 1'b0;
+			if (point_state == POINT_DONE)
+				o_exe_finish <= 1'b1;
 			if (!config_sent &&
 				(barcode_verified || (scan_done && !height_found))) begin
 				config_sent <= 1'b1;
@@ -572,8 +806,76 @@ module core (                       //Don't modify interface
 					o_out_data2 <= 8'd0;
 					o_exe_finish <= 1'b1;
 				end
+			// OUTPUT 1: Send only when MAC reports a new completed result.
+			end else if (config_sent && mac_result_valid) begin
+				// OUTPUT 2: Copy the completed eight-bit result.
+				o_out_data1 <= mac_result;
+				// OUTPUT 3: Set the linear address for the completed output position.
+				o_out_addr1 <= 64 * mac_output_row + mac_output_col;
+				o_out_valid1 <= 1'b1;
 			end
 		end
 	end
 
+endmodule
+
+module source_pixel_reader (
+	input i_clk,
+	input i_rst_n,
+	input i_request_valid,
+	input i_inside_image,
+	input [11:0] i_source_addr,
+	input [7:0] i_sram_q,
+	output o_request_ready,
+	output o_sram_cen,
+	output o_sram_wen,
+	output [11:0] o_sram_addr,
+	output reg o_pixel_valid,
+	output reg [7:0] o_pixel_data
+);
+	localparam [1:0] IDLE = 2'd0;
+	localparam [1:0] READ = 2'd1;
+	localparam [1:0] CAPTURE = 2'd2;
+	reg [1:0] state;
+	reg [11:0] request_addr;
+
+	assign o_request_ready = i_rst_n && state == IDLE;
+	assign o_sram_addr = request_addr;
+	// 1: Enable SRAM only when reset is released and state is READ (active low).
+	assign o_sram_cen = !(i_rst_n && state == READ);
+	// 2: This reader must never write SRAM; choose the read-only WEN value.
+	assign o_sram_wen = 1'b1;
+
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			state <= IDLE;
+			request_addr <= 12'd0;
+			o_pixel_valid <= 1'b0;
+			o_pixel_data <= 8'd0;
+		end else begin
+			o_pixel_valid <= 1'b0;
+			case (state)
+				IDLE: begin
+					if (i_request_valid && o_request_ready) begin
+						if (i_inside_image) begin
+							request_addr <= i_source_addr;
+							state <= READ;
+						end else begin
+							// 3: Supply the padding pixel, not the old SRAM Q.
+							o_pixel_data <= 8'b0;
+							o_pixel_valid <= 1'b1;
+						end
+					end
+				end
+				READ: state <= CAPTURE;
+				CAPTURE: begin
+					// 4: Capture the SRAM result of the accepted read.
+					o_pixel_data <= i_sram_q;
+					o_pixel_valid <= 1'b1;
+					state <= IDLE;
+				end
+				default: state <= IDLE;
+			endcase
+		end
+	end
 endmodule
