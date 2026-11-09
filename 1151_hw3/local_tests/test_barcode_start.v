@@ -2542,6 +2542,8 @@ module integrated_reset_tb;
     reg [7:0] reset_snapshot [0:4095];
     reg image_present = 1'b0;
     reg result_due = 1'b0;
+    reg finalize_due = 1'b0;
+    reg last_term_due = 1'b0;
     integer selected_k = 0;
     integer selected_w = 0;
     integer configuration_count = 0;
@@ -2571,6 +2573,13 @@ module integrated_reset_tb;
     always @(posedge clk) begin
         if (rst_n) begin
             result_due = u_core.mac_result_valid;
+            finalize_due = u_core.mac_finalize_pending;
+            last_term_due = u_core.mac_busy && !finalize_due &&
+                            u_core.mac_pixel_valid &&
+                            u_core.mac_term_index == u_core.weight_total - 1;
+            if (finalize_due && (u_core.tap_request_valid !== 1'b0 ||
+                                 u_core.mac_busy !== 1'b1))
+                $fatal(1, "Finalization must block tap requests and remain busy");
             if (in_valid && in_ready && u_core.image_loaded)
                 weight_words = weight_words + 1;
             if (u_core.mac_start) begin
@@ -2583,6 +2592,14 @@ module integrated_reset_tb;
                 start_count = start_count + 1;
             end
             #0.25;
+            if (last_term_due && (u_core.mac_finalize_pending !== 1'b1 ||
+                                  u_core.mac_result_valid !== 1'b0 ||
+                                  u_core.mac_busy !== 1'b1))
+                $fatal(1, "Last tap must defer the result by one cycle");
+            if (finalize_due && (u_core.mac_finalize_pending !== 1'b0 ||
+                                 u_core.mac_result_valid !== 1'b1 ||
+                                 u_core.mac_busy !== 1'b0))
+                $fatal(1, "Finalization must publish exactly on the next cycle");
             if (u_core.mac_result_valid)
                 result_count = result_count + 1;
             if (u_core.weights_loaded && configuration_count == 1 &&
@@ -2643,6 +2660,7 @@ module integrated_reset_tb;
             if (u_core.point_state !== u_core.POINT_WAIT ||
                 {u_core.mac_output_row, u_core.mac_output_col} !== 12'd0 ||
                 u_core.mac_busy !== 1'b0 || u_core.tap_pending !== 1'b0 ||
+                u_core.mac_finalize_pending !== 1'b0 ||
                 u_core.mac_result_valid !== 1'b0 || u_core.mac_result !== 8'd0 ||
                 u_core.mac_sum !== 21'sd0 || u_core.mac_term_index !== 5'd0 ||
                 {u_core.tap_row, u_core.tap_col} !== 6'd0 ||
@@ -2669,6 +2687,7 @@ module integrated_reset_tb;
                 @(negedge clk);
                 #0.25;
                 if (u_core.mac_start !== 1'b0 || u_core.mac_busy !== 1'b0 ||
+                    u_core.mac_finalize_pending !== 1'b0 ||
                     u_core.tap_pending !== 1'b0 || u_core.tap_pixel_valid !== 1'b0 ||
                     u_core.mac_result_valid !== 1'b0 ||
                     u_core.tap_request_valid !== 1'b0 || u_core.sram_cen !== 1'b1 ||
@@ -2756,6 +2775,7 @@ module integrated_reset_tb;
                     2: reached = output_count >= 1 &&
                                  u_core.point_state === u_core.POINT_START &&
                                  u_core.mac_busy === 1'b0 && u_core.mac_start === 1'b1;
+                    3: reached = u_core.mac_finalize_pending === 1'b1;
                     default: $fatal(1, "Unknown reset interruption phase");
                 endcase
             end
@@ -2784,6 +2804,7 @@ module integrated_reset_tb;
                 @(negedge clk);
                 #0.5;
                 if (exe_finish !== 1'b1 || u_core.point_state !== u_core.POINT_DONE ||
+                    u_core.mac_finalize_pending !== 1'b0 ||
                     u_core.mac_busy !== 1'b0 || u_core.tap_pending !== 1'b0 ||
                     u_core.mac_start !== 1'b0 || u_core.tap_request_valid !== 1'b0 ||
                     u_core.sram_cen !== 1'b1 || in_ready !== 1'b0 ||
@@ -2803,7 +2824,7 @@ module integrated_reset_tb;
         for (scenario = 1; scenario <= 6; scenario = scenario + 1) begin
             reset_and_check;
             load_reset_pattern(scenario);
-            interrupt_phase = (scenario - 1) % 3;
+            interrupt_phase = (scenario - 1) % 4;
             wait_for_interrupt(interrupt_phase);
             reset_and_check;
             load_reset_pattern(7 - scenario);
@@ -2811,7 +2832,7 @@ module integrated_reset_tb;
         end
         if (recovered_images != 6)
             $fatal(1, "Reset recovery did not cover all six modes");
-        $display("PASS: integrated asynchronous reset, six mode-changing reloads, SRAM wait/MAC partial sum/point boundary interruptions, 24576 recovered golden outputs, no internal force");
+        $display("PASS: integrated asynchronous reset, six mode-changing reloads, SRAM wait/MAC partial sum/point boundary/finalization interruptions, 24576 recovered golden outputs, no internal force");
         $finish;
     end
 

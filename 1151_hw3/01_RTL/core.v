@@ -124,35 +124,19 @@ module core (                       //Don't modify interface
 		end
 	endfunction
 
-	function [7:0] round_and_clamp;
-		input signed [20:0] sum;
+    function [7:0] round_and_clamp;
+        input signed [20:0] sum;
 
-		reg signed [21:0] extended_sum;
-		reg signed [21:0] magnitude;
-		reg signed [21:0] rounded_magnitude;
-		reg signed [21:0] rounded_value;
-
-		begin
-			extended_sum = $signed({sum[20], sum});
-
-			magnitude = (extended_sum < 22'sd0)
-                    ? -extended_sum
-                    : extended_sum;
-
-			rounded_magnitude = (magnitude + 22'sd64) >> 7;
-
-			rounded_value = (extended_sum < 22'sd0)
-							? -rounded_magnitude
-							: rounded_magnitude;
-
-			if (rounded_value < 22'sd0)
-				round_and_clamp = 8'd0;
-			else if (rounded_value > 22'sd255)
-				round_and_clamp = 8'd255;
-			else
-				round_and_clamp = rounded_value[7:0];
-		end
-	endfunction
+        begin
+            if (sum[20])
+                round_and_clamp = 8'd0;
+            else if (sum[19:7] >= 13'd255)
+                round_and_clamp = 8'd255;
+            else
+                round_and_clamp =
+                    sum[14:7] + {7'b0, sum[6]};
+        end
+    endfunction
 
 	function [12:0] source_pixel_location;
 		input [5:0] output_row;
@@ -210,6 +194,7 @@ module core (                       //Don't modify interface
 	wire signed [15:0] mac_product;
 	wire signed [20:0] mac_next_sum;
 	reg mac_busy;
+	reg mac_finalize_pending;
 	localparam [1:0] POINT_WAIT = 2'd0;
 	localparam [1:0] POINT_START = 2'd1;
 	localparam [1:0] POINT_RUN = 2'd2;
@@ -243,9 +228,10 @@ module core (                       //Don't modify interface
 	assign tap_sram_q = sram_q;
 	assign mac_pixel_valid = tap_pixel_valid && tap_pending;
 	assign mac_pixel_data = tap_pixel_data;
-	//  PENDING 1: Replace X with the condition that there is no outstanding item.
-	assign tap_request_valid = i_rst_n && tap_sram_owned && mac_busy && !tap_pending;
-
+	//  Do not issue Tap Request during result processing.
+	assign tap_request_valid = i_rst_n && tap_sram_owned &&
+							mac_busy && !tap_pending &&
+							!mac_finalize_pending;
 	always @(posedge i_clk or negedge i_rst_n) begin
 		if (!i_rst_n) begin
 			point_state <= POINT_WAIT;
@@ -335,6 +321,7 @@ module core (                       //Don't modify interface
 			mac_result_valid <= 1'b0;
 			tap_row <= 3'd0;
 			tap_col <= 3'd0;
+			mac_finalize_pending <= 1'b0;
 		end else begin
 			mac_result_valid <= 1'b0;
 			if (!mac_busy) begin
@@ -345,14 +332,16 @@ module core (                       //Don't modify interface
 					tap_row <= 3'd0;
 					tap_col <= 3'd0;
 				end
+			end else if (mac_finalize_pending) begin
+				mac_result <= round_and_clamp(mac_sum);
+				mac_result_valid <= 1'b1;
+				mac_busy <= 1'b0;
+				mac_finalize_pending <= 1'b0;
 			end else if (mac_pixel_valid) begin
 				// MAC 3: Save the sum that includes this term's product.
 				mac_sum <= mac_next_sum;
 				if (mac_term_index == weight_total - 5'd1) begin
-					// MAC 4: Round/clamp the sum including the LAST product.
-					mac_result <= round_and_clamp(mac_next_sum);
-					mac_result_valid <= 1'b1;
-					mac_busy <= 1'b0;
+					mac_finalize_pending <= 1'b1;
 				end else begin
 					mac_term_index <= mac_term_index + 5'd1;
 					// TAP 2: Is the current column the last column of this kernel?
