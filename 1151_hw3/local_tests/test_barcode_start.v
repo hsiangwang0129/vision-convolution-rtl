@@ -2526,6 +2526,127 @@ module public_image_walk_tb;
     public_config_tb #(.VERIFY_FIRST(1), .VERIFY_OUTPUT(1), .VERIFY_IMAGE(1)) u_test ();
 endmodule
 
+module streaming_reader_tb;
+    reg clk = 1'b0;
+    reg rst_n = 1'b1;
+    reg request_valid = 1'b0;
+    reg inside_image = 1'b0;
+    reg [11:0] source_addr = 12'd0;
+    wire request_ready, sram_cen, sram_wen, pixel_valid;
+    wire [11:0] sram_addr;
+    wire [7:0] sram_q, pixel_data;
+    reg [2:0] expected_valid = 3'd0;
+    reg [7:0] expected_data [0:2];
+    reg expected_inside = 1'b0;
+    reg [11:0] expected_addr = 12'd0;
+    integer accepted = 0;
+    integer returned = 0;
+    integer cancelled = 0;
+    integer memory_index;
+    integer request_index;
+
+    source_pixel_reader u_reader (
+        .i_clk(clk), .i_rst_n(rst_n), .i_request_valid(request_valid),
+        .i_inside_image(inside_image), .i_source_addr(source_addr), .i_sram_q(sram_q),
+        .o_request_ready(request_ready), .o_sram_cen(sram_cen), .o_sram_wen(sram_wen),
+        .o_sram_addr(sram_addr), .o_pixel_valid(pixel_valid), .o_pixel_data(pixel_data)
+    );
+
+    sram_4096x8 u_sram (
+        .CLK(clk), .CEN(sram_cen), .WEN(sram_wen), .A(sram_addr),
+        .D(8'd0), .Q(sram_q)
+    );
+
+    always #2.6 clk = !clk;
+
+    always @(posedge clk) begin
+        if (rst_n) begin
+            if (request_ready !== 1'b1 || sram_wen !== 1'b1 ||
+                sram_cen !== !(expected_valid[0] && expected_inside))
+                $fatal(1, "Streaming reader ready/CEN/WEN mismatch");
+            if (!sram_cen && sram_addr !== expected_addr)
+                $fatal(1, "SRAM read address must match the previous accepted request");
+            expected_data[2] = expected_data[1];
+            expected_data[1] = expected_data[0];
+            expected_data[0] = inside_image ? (source_addr * 37 + 11) % 256 : 0;
+            expected_valid = {expected_valid[1:0], request_valid};
+            expected_inside = inside_image;
+            expected_addr = source_addr;
+            if (request_valid)
+                accepted = accepted + 1;
+            #0.1;
+            if (pixel_valid !== expected_valid[2])
+                $fatal(1, "Reader valid latency/bubble mismatch");
+            if (expected_valid[2]) begin
+                if (pixel_data !== expected_data[2])
+                    $fatal(1, "Reader data/order/padding mismatch: got=%0d expected=%0d", pixel_data, expected_data[2]);
+                returned = returned + 1;
+            end
+        end
+    end
+
+    task drive_request;
+        input valid_value;
+        input inside_value;
+        input [11:0] address_value;
+        begin
+            @(negedge clk);
+            request_valid = valid_value;
+            inside_image = inside_value;
+            source_addr = address_value;
+        end
+    endtask
+
+    task flush_reset;
+        begin
+            @(negedge clk);
+            cancelled = cancelled + accepted - returned - cancelled;
+            rst_n = 1'b0;
+            request_valid = 1'b0;
+            expected_valid = 3'd0;
+            #0.1;
+            if (request_ready !== 1'b0 || sram_cen !== 1'b1 || pixel_valid !== 1'b0)
+                $fatal(1, "Reader asynchronous reset did not flush/disable requests");
+            repeat (2) @(negedge clk);
+            rst_n = 1'b1;
+        end
+    endtask
+
+    initial begin
+        for (memory_index = 0; memory_index < 4096; memory_index = memory_index + 1)
+            u_sram.mem[memory_index] = (memory_index * 37 + 11) % 256;
+        rst_n = 1'b0;
+        flush_reset;
+        for (request_index = 0; request_index < 32; request_index = request_index + 1)
+            drive_request(1'b1, 1'b1, request_index);
+        for (request_index = 0; request_index < 120; request_index = request_index + 1)
+            drive_request(request_index % 5 != 0, request_index % 3 != 0,
+                          (request_index * 97 + 4093) % 4096);
+        drive_request(1'b0, 1'b0, 12'd0);
+        repeat (4) @(negedge clk);
+        if (accepted != returned)
+            $fatal(1, "Reader lost requests before reset");
+        drive_request(1'b1, 1'b1, 12'd4095);
+        drive_request(1'b1, 1'b0, 12'd17);
+        flush_reset;
+        drive_request(1'b0, 1'b0, 12'd0);
+        repeat (4) @(negedge clk);
+        for (request_index = 0; request_index < 32; request_index = request_index + 1)
+            drive_request(1'b1, request_index % 2 == 0, 4095 - request_index);
+        drive_request(1'b0, 1'b0, 12'd0);
+        repeat (4) @(negedge clk);
+        if (accepted != returned + cancelled || cancelled != 2)
+            $fatal(1, "Reader request/response/reset cancellation count mismatch");
+        $display("PASS: streaming reader %0d accepted, %0d returned, %0d reset-cancelled; II=1 bursts, address jumps, bubbles, padding, pipeline drain", accepted, returned, cancelled);
+        $finish;
+    end
+
+    initial begin
+        #10000;
+        $fatal(1, "Streaming reader watchdog");
+    end
+endmodule
+
 module integrated_reset_tb;
     reg clk = 1'b0;
     reg rst_n = 1'b1;
@@ -2544,6 +2665,21 @@ module integrated_reset_tb;
     reg result_due = 1'b0;
     reg finalize_due = 1'b0;
     reg last_term_due = 1'b0;
+    reg product_capture_due = 1'b0;
+    reg signed [15:0] expected_product;
+    reg signed [20:0] sum_before_capture;
+    reg signed [20:0] expected_sum;
+    integer issued_terms = 0;
+    integer pixel_terms = 0;
+    integer consumed_terms = 0;
+    integer reference_row;
+    integer reference_col;
+    integer reference_pixel;
+    integer reference_sum = 0;
+    integer overlapping_cycles = 0;
+    integer point_first_cycle = 0;
+    integer monitor_cycle = 0;
+    integer expected_weight;
     integer selected_k = 0;
     integer selected_w = 0;
     integer configuration_count = 0;
@@ -2572,11 +2708,86 @@ module integrated_reset_tb;
 
     always @(posedge clk) begin
         if (rst_n) begin
+            monitor_cycle = monitor_cycle + 1;
             result_due = u_core.mac_result_valid;
             finalize_due = u_core.mac_finalize_pending;
             last_term_due = u_core.mac_busy && !finalize_due &&
-                            u_core.mac_pixel_valid &&
+                            u_core.mac_product_valid &&
                             u_core.mac_term_index == u_core.weight_total - 1;
+            product_capture_due = u_core.mac_pixel_valid &&
+                                  u_core.mac_busy && !finalize_due;
+            sum_before_capture = u_core.mac_sum;
+            expected_sum = sum_before_capture;
+            if (u_core.mac_start) begin
+                issued_terms = 0;
+                pixel_terms = 0;
+                consumed_terms = 0;
+                reference_sum = 0;
+                expected_sum = 21'sd0;
+            end
+            if (u_core.tap_request_valid && u_core.tap_request_ready) begin
+                if (issued_terms == 0)
+                    point_first_cycle = monitor_cycle;
+                if (issued_terms >= selected_k * selected_k ||
+                    u_core.mac_issue_index !== issued_terms ||
+                    monitor_cycle != point_first_cycle + issued_terms)
+                    $fatal(1, "Tap requests must be ordered with II=1");
+                reference_row = output_count / 64 + issued_terms / selected_k - (selected_k - 1) / 2;
+                reference_col = output_count % 64 + issued_terms % selected_k - (selected_k - 1) / 2;
+                if (u_core.tap_location[12] !==
+                    (reference_row >= 0 && reference_row < 64 && reference_col >= 0 && reference_col < 64))
+                    $fatal(1, "Issue padding mismatch");
+                if (u_core.tap_location[12] &&
+                    u_core.tap_location[11:0] !== reference_row * 64 + reference_col)
+                    $fatal(1, "Issue address mismatch");
+                issued_terms = issued_terms + 1;
+            end
+            if (product_capture_due) begin
+                if (pixel_terms >= issued_terms)
+                    $fatal(1, "Pixel without an accepted request");
+                reference_row = output_count / 64 + pixel_terms / selected_k - (selected_k - 1) / 2;
+                reference_col = output_count % 64 + pixel_terms % selected_k - (selected_k - 1) / 2;
+                reference_pixel = 0;
+                if (reference_row >= 0 && reference_row < 64 && reference_col >= 0 && reference_col < 64)
+                    reference_pixel = image_mem[reference_row * 64 + reference_col];
+                if (u_core.mac_pixel_data !== reference_pixel ||
+                    u_core.tap_pixel_weight !== weight_mem[pixel_terms] ||
+                    u_core.tap_pixel_last !== (pixel_terms == selected_k * selected_k - 1))
+                    $fatal(1, "Pixel/weight/last alignment failed at tap %0d", pixel_terms);
+                expected_weight = weight_mem[pixel_terms];
+                if (selected_w == 4)
+                    expected_weight = (expected_weight / 16) * 16;
+                if (expected_weight >= 128)
+                    expected_weight = expected_weight - 256;
+                expected_product = reference_pixel * expected_weight;
+                pixel_terms = pixel_terms + 1;
+            end
+            if (u_core.mac_product_valid) begin
+                reference_row = output_count / 64 + consumed_terms / selected_k - (selected_k - 1) / 2;
+                reference_col = output_count % 64 + consumed_terms % selected_k - (selected_k - 1) / 2;
+                reference_pixel = 0;
+                if (reference_row >= 0 && reference_row < 64 && reference_col >= 0 && reference_col < 64)
+                    reference_pixel = image_mem[reference_row * 64 + reference_col];
+                expected_weight = weight_mem[consumed_terms];
+                if (selected_w == 4)
+                    expected_weight = (expected_weight / 16) * 16;
+                if (expected_weight >= 128)
+                    expected_weight = expected_weight - 256;
+                if (consumed_terms >= pixel_terms ||
+                    u_core.mac_term_index !== consumed_terms ||
+                    $signed(u_core.mac_product_reg) !== reference_pixel * expected_weight ||
+                    u_core.mac_product_last !== (consumed_terms == selected_k * selected_k - 1))
+                    $fatal(1, "Consumed product/last/order mismatch at tap %0d", consumed_terms);
+                reference_sum = reference_sum + reference_pixel * expected_weight;
+                expected_sum = reference_sum;
+                consumed_terms = consumed_terms + 1;
+            end
+            if (u_core.tap_request_valid && u_core.mac_pixel_valid && u_core.mac_product_valid)
+                overlapping_cycles = overlapping_cycles + 1;
+            if (finalize_due && (issued_terms != selected_k * selected_k ||
+                                 pixel_terms != issued_terms || consumed_terms != issued_terms ||
+                                 u_core.mac_sum !== expected_sum || u_core.tap_pending !== 1'b0))
+                $fatal(1, "Finalization before pipeline drain");
             if (finalize_due && (u_core.tap_request_valid !== 1'b0 ||
                                  u_core.mac_busy !== 1'b1))
                 $fatal(1, "Finalization must block tap requests and remain busy");
@@ -2592,6 +2803,13 @@ module integrated_reset_tb;
                 start_count = start_count + 1;
             end
             #0.25;
+            if (u_core.mac_product_valid !== product_capture_due)
+                $fatal(1, "Product valid must follow the accepted pixel by one stage");
+            if (product_capture_due &&
+                u_core.mac_product_reg !== expected_product)
+                $fatal(1, "Product register mismatch");
+            if (u_core.mac_busy && !u_core.mac_start && u_core.mac_sum !== expected_sum)
+                $fatal(1, "Accumulator must consume exactly the previous registered product");
             if (last_term_due && (u_core.mac_finalize_pending !== 1'b1 ||
                                   u_core.mac_result_valid !== 1'b0 ||
                                   u_core.mac_busy !== 1'b1))
@@ -2655,16 +2873,25 @@ module integrated_reset_tb;
             result_count = 0;
             output_count = 0;
             weight_words = 0;
+            issued_terms = 0;
+            pixel_terms = 0;
+            consumed_terms = 0;
+            reference_sum = 0;
             result_due = 1'b0;
             #0.25;
             if (u_core.point_state !== u_core.POINT_WAIT ||
                 {u_core.mac_output_row, u_core.mac_output_col} !== 12'd0 ||
                 u_core.mac_busy !== 1'b0 || u_core.tap_pending !== 1'b0 ||
                 u_core.mac_finalize_pending !== 1'b0 ||
+                u_core.mac_product_valid !== 1'b0 ||
+                u_core.mac_product_last !== 1'b0 ||
+                u_core.mac_product_reg !== 16'sd0 ||
                 u_core.mac_result_valid !== 1'b0 || u_core.mac_result !== 8'd0 ||
                 u_core.mac_sum !== 21'sd0 || u_core.mac_term_index !== 5'd0 ||
                 {u_core.tap_row, u_core.tap_col} !== 6'd0 ||
-                u_core.u_source_reader.state !== u_core.u_source_reader.IDLE ||
+                u_core.mac_issue_index !== 5'd0 ||
+                u_core.u_source_reader.read_valid !== 1'b0 ||
+                u_core.u_source_reader.capture_valid !== 1'b0 ||
                 u_core.tap_pixel_valid !== 1'b0 ||
                 u_core.image_loaded !== 1'b0 || u_core.weights_loaded !== 1'b0 ||
                 u_core.config_sent !== 1'b0 || u_core.word_pending !== 1'b0 ||
@@ -2688,6 +2915,7 @@ module integrated_reset_tb;
                 #0.25;
                 if (u_core.mac_start !== 1'b0 || u_core.mac_busy !== 1'b0 ||
                     u_core.mac_finalize_pending !== 1'b0 ||
+                    u_core.mac_product_valid !== 1'b0 ||
                     u_core.tap_pending !== 1'b0 || u_core.tap_pixel_valid !== 1'b0 ||
                     u_core.mac_result_valid !== 1'b0 ||
                     u_core.tap_request_valid !== 1'b0 || u_core.sram_cen !== 1'b1 ||
@@ -2768,7 +2996,9 @@ module integrated_reset_tb;
                 wait_cycles = wait_cycles + 1;
                 case (phase)
                     0: reached = output_count >= 1 && u_core.tap_pending === 1'b1 &&
-                                 u_core.u_source_reader.state === u_core.u_source_reader.READ;
+                                 u_core.u_source_reader.read_valid === 1'b1 &&
+                                 u_core.u_source_reader.capture_valid === 1'b1 &&
+                                 u_core.mac_product_valid === 1'b1;
                     1: reached = u_core.mac_busy === 1'b1 && u_core.mac_sum != 0 &&
                                  u_core.mac_term_index > 0 &&
                                  u_core.mac_term_index < u_core.weight_total - 1;
@@ -2776,6 +3006,7 @@ module integrated_reset_tb;
                                  u_core.point_state === u_core.POINT_START &&
                                  u_core.mac_busy === 1'b0 && u_core.mac_start === 1'b1;
                     3: reached = u_core.mac_finalize_pending === 1'b1;
+                    4: reached = u_core.mac_product_valid === 1'b1;
                     default: $fatal(1, "Unknown reset interruption phase");
                 endcase
             end
@@ -2805,6 +3036,7 @@ module integrated_reset_tb;
                 #0.5;
                 if (exe_finish !== 1'b1 || u_core.point_state !== u_core.POINT_DONE ||
                     u_core.mac_finalize_pending !== 1'b0 ||
+                    u_core.mac_product_valid !== 1'b0 ||
                     u_core.mac_busy !== 1'b0 || u_core.tap_pending !== 1'b0 ||
                     u_core.mac_start !== 1'b0 || u_core.tap_request_valid !== 1'b0 ||
                     u_core.sram_cen !== 1'b1 || in_ready !== 1'b0 ||
@@ -2824,7 +3056,7 @@ module integrated_reset_tb;
         for (scenario = 1; scenario <= 6; scenario = scenario + 1) begin
             reset_and_check;
             load_reset_pattern(scenario);
-            interrupt_phase = (scenario - 1) % 4;
+            interrupt_phase = (scenario - 1) % 5;
             wait_for_interrupt(interrupt_phase);
             reset_and_check;
             load_reset_pattern(7 - scenario);
@@ -2832,7 +3064,10 @@ module integrated_reset_tb;
         end
         if (recovered_images != 6)
             $fatal(1, "Reset recovery did not cover all six modes");
-        $display("PASS: integrated asynchronous reset, six mode-changing reloads, SRAM wait/MAC partial sum/point boundary/finalization interruptions, 24576 recovered golden outputs, no internal force");
+        if (overlapping_cycles == 0)
+            $fatal(1, "No simultaneous request/pixel/product activity observed");
+        $display("PASS: II=1 tap requests, independently checked pixel/weight/last/products/sums, %0d overlapping cycles", overlapping_cycles);
+        $display("PASS: integrated asynchronous reset, six mode-changing reloads, SRAM wait/MAC partial sum/point boundary/finalization/product-stage interruptions, 24576 recovered golden outputs, no internal force");
         $finish;
     end
 
