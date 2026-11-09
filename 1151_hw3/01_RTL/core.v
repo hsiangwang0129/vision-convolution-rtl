@@ -106,7 +106,9 @@ module core (                       //Don't modify interface
 		begin
 			pixel_signed = $signed({1'b0, pixel});
 			weight_signed = decode_weight(raw_weight, precision);
-			multiply_pixel_weight = pixel_signed * weight_signed;
+			multiply_pixel_weight =
+				$signed({{7{pixel_signed[8]}}, pixel_signed}) *
+				$signed({{8{weight_signed[7]}}, weight_signed});
 		end
 	endfunction
 
@@ -784,6 +786,13 @@ module core (                       //Don't modify interface
 		end else begin
 			o_out_valid1 <= 1'b0;
 			o_out_valid2 <= 1'b0;
+			o_out_data3 <= 8'd0;
+			o_out_data4 <= 8'd0;
+			o_out_addr2 <= 12'd0;
+			o_out_addr3 <= 12'd0;
+			o_out_addr4 <= 12'd0;
+			o_out_valid3 <= 1'b0;
+			o_out_valid4 <= 1'b0;
 			if (point_state == POINT_DONE)
 				o_exe_finish <= 1'b1;
 			if (!config_sent &&

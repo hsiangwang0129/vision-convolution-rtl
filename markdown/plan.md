@@ -14,7 +14,7 @@
 
 以上是初次檢閱的紀錄，不代表後續開發後的最新結果。每個階段完成時，應更新下方進度及驗證紀錄。
 
-最新狀態（2026-11-08）：Phase 02／03／04 RTL 功能驗證完成。Phase 04 六種 K/W 權重接收、signed Q0.7 解讀、接收中 reset／新影像恢復及非法配置拒收均通過；官方 tb0 完整 RTL 流程重跑，`Total SPEC Error: 0`。Phase 05 算術單元驗證完成：單次乘法函式通過 69,632 組合法輸入與 7 個定向案例，21-bit signed 累加函式通過逐次加總、18 組 K/W 序列與 327,680 次額外加法；rounding／clamp 通過完整 signed 21-bit 範圍的 2,097,152 個最終輸出。六種 K/W × 半整數／零／抵消／負值／飽和的 30 組串接、500 項乘積／累加與最終輸出比對全數 PASS。SRAM 取 pixel、padding、clocked MAC 與完整卷積尚未實作／驗證，屬 Phase 06。公開 tb1～tb6 僅已驗證配置階段，不代表整機卷積通過；尚未驗證合成、gate／SDF 或效能。Git 寫入操作由使用者執行，目前不另開 branch 或 PR。
+最新狀態（2026-11-09）：Phase 02～05 先前的載入、條碼、權重與算術驗證已完成。Phase 06 的來源位置／padding、同步 SRAM reader、pending、clocked MAC 與 POINT 迴圈已串接；本機 Icarus 的六模式整張影像獨立驗證，以及官方 tb0～tb6 完整 golden 比對皆 PASS，Total SPEC Error: 0。新增 integrated_reset_tb 的三種中斷時機、六組跨模式重新載入、24576 筆恢復後 golden 結果與每輪 20 拍 DONE 閒置亦全數 PASS；紀錄詳見 [Phase 06 筆記](phase_06_convolution.md)。階段 6 勾選為本機功能驗證完成；階段 7／8 仍未完成，尚需確認課程環境回歸及後續 lint、合成、gate／SDF、面積效能與交付。不宣稱所有 reset 相位或隱藏測資已驗收。Git 寫入操作由使用者執行，目前不另開 branch 或 PR。
 
 ## 2. 作業目標與流程
 
@@ -159,7 +159,7 @@ vvp /tmp/cvsd_hw3_baseline_tb0.vvp
 - [x] 階段 3：條碼位置、配置及非法案例測試通過。
 - [x] 階段 4：配置輸出與權重載入測試通過（六種 K/W 接收、signed 解讀、接收中 reset／恢復及非法配置拒收通過）。
 - [x] 階段 5：算術單元 reference 比對通過。
-- [ ] 階段 6：完整卷積的 directed tests 通過。
+- [x] 階段 6：完整卷積的 directed tests 通過（本機六模式整張影像、公開 golden、六組中途 reset／恢復與 DONE 保持）。
 - [ ] 階段 7：官方及自製整機回歸通過。
 - [ ] 階段 8：合成、gate、效能評估與提交檢查完成。
 

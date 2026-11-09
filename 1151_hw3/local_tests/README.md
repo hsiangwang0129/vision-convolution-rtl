@@ -41,6 +41,8 @@ Wrapper 是包住官方 `testbed` 的測試 module，不是模擬器，也不會
 
 ## 本地功能回歸命令
 
+ADFP server 的上傳、SpyGlass lint、VCS 官方 tb0～tb6 與自製 TB 命令，另見 [Phase 07 Server 驗證指南](../../markdown/phase_07_server_verification.md)。本機功能 PASS 不代表已在課程工具執行。
+
 運算中途 reset／跨模式恢復，在 1151_hw3/01_RTL 執行：
 
 ```sh
