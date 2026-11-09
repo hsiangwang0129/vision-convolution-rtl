@@ -6,7 +6,7 @@
 
 保留一顆影像 SRAM、一組乘法器，提高單 MAC 的有效工作比例。原本單筆等待的非 padding tap 約每 4 cycles 才能啟動下一筆，目標是讓啟動間隔（initiation interval，II）朝 1 cycle 前進。
 
-理想計算區段有接近四倍的改善空間，但整體仍包含管線填入／排空、掃描、點與點交接及時序限制。下方已有連續版本的本機 RTL cycle 實測；面積與後端時序尚待驗證。不能把拆拍直接等同於提高 throughput。
+理想計算區段有接近四倍的改善空間，但整體仍包含管線填入／排空、掃描、點與點交接及時序限制。下方已有本機 RTL cycle 實測、伺服器合成面積截圖及使用者回報 slack 全 MET；gate 仍待驗證。不能把拆拍直接等同於提高 throughput。
 
 ## 連續讀取的是什麼？
 
@@ -28,7 +28,7 @@ output(row, col)
 | A：乘法 stage | 乘積先存 `mac_product_reg`，下一拍才累加 | 已完成；最初單獨加入時仍逐筆等待 |
 | B：連續 reader | 改成可連續接受 tap 的同步 SRAM 讀取管線 | 已實作；本機 II=1 檢查 PASS |
 | C：資料與標記對齊 | 分開發送／完成索引，使 pixel、weight、valid、padding、last 對應同一筆 tap | 已實作；獨立逐項比對 PASS |
-| D：整合驗證 | 確認 II、功能、reset、官方 cycle 限制，再做 synthesis／gate | 本機官方及 reset PASS；此版本後端尚未執行 |
+| D：整合驗證 | 確認 II、功能、reset、官方 cycle 限制，再做 synthesis／gate | 本機官方及 reset PASS；合成面積已取得、使用者回報 slack 全 MET；gate 待驗證 |
 
 **「連續 reader 與資料標記對齊完成後」指 B＋C 整合完成，不是另一種 synthesis 階段，也不是又增加一個獨立優化方案。** B、C 先各自建立可測試的行為，再一起接回 MAC；不能只移除 `tap_pending` 就認為已完成。
 
@@ -157,7 +157,7 @@ Icarus、CYCLE=5.2，官方 TB 與 500000-cycle 限制未修改：
 | tb4 | 98320 | 4096 筆，ALL DATA PASS，SPEC Error: 0 |
 | tb5／tb6 | 各 135176 | 各 4096 筆，ALL DATA PASS，SPEC Error: 0 |
 
-指定計分案例 tb1／tb2／tb3／tb5 合計 **372768 cycles**，舊通過版為 1017496 cycles；同為 5.2 ns 時，本機執行時間約為原本 36.64%，約 2.73 倍速度。新面積與 5.2 ns 後端時序尚未取得，不能直接宣稱 Area × Time 或最終分數已改善同樣比例。
+指定計分案例 tb1／tb2／tb3／tb5 合計 **372768 cycles**，舊通過版為 1017496 cycles；同為 5.2 ns 時，本機執行時間約為原本 36.64%，約 2.73 倍速度。後續合成面積與條件式 Area × Time 比較見「本次更動已證明與待驗證項目」，不能將 cycle 降幅直接當作最終分數改善比例。
 
 ### Cycles 改善完整比較
 
@@ -204,7 +204,45 @@ tb0 為非法配置檢查，不填報卷積執行拍數，也不計算加速比�
 
 主要收益是取消每個 tap 的逐筆等待，讓 SRAM、乘法與累加重疊，而不是增加乘法器或啟用更多輸出埠。tap 數較多的 K5 能攤薄每個 output 固定的開始／排空／輸出成本，因此整體收益比 K3 更大；II 從約 4 朝 1 改善，不表示完整案例必然四倍加速。
 
-**此表證明本機 cycles／同 period 執行時間改善，不證明新面積、後端 timing 或最終 Area × Time。** 新版本仍需 lint／synthesis／gate；不以舊面積乘上新 cycles 當成已驗證的新版本成績。
+**此表本身只證明本機 cycles／同 period 執行時間改善。** 後續已取得新合成面積及 slack 全 MET 的使用者回報，整理如下；仍不能以舊面積乘新 cycles，也不能省略新 netlist／SDF 的 gate 驗證。
+
+## 本次更動已證明與待驗證項目
+
+### 證據來源與合成結果（2026-11-10）
+
+本機 Icarus 官方回歸及自製 reader／reset 測試提供前述功能與 cycle 證據。使用者在伺服器執行 synthesis 後提供 Design Compiler Y-2026.03 的 area 報告截圖（04:42:49），並回報「slack 都 MET」。以下面積直接取自截圖；未取得完整 timing／lint／gate log，不將回報延伸成所有 timing checks 已審查通過。
+
+| 項目 | 先前通過後端的基準版 | 本次連續讀取版 | 結論 |
+| --- | ---: | ---: | --- |
+| Total cell area | 178546.428143 um^2 | 174355.547410 um^2 | 減少 4190.880733 um^2，降幅 2.35% |
+| 計分四案例合計 cycles | 1017496 | 372768 | 減少 644728 cycles，降幅 63.36% |
+| 合計執行時間，均以 5.2 ns 換算 | 5.2909792 ms | 1.9383936 ms | 同 period 速度約 2.73 倍 |
+| 合成 slack | 先前報告 MET | 使用者回報全 MET | 本次完整 timing 報告尚未提供 |
+| 公開 gate tb0～tb6 | 先前版本 PASS | 尚未提供本次結果 | 不能沿用舊 netlist 的通過結論 |
+
+本次截圖另列 Macro/Black Box area＝131906.968750 um^2、Net Interconnect area＝378328.608185、Total area＝552684.155595。作業比較使用 **Total cell area＝174355.547410**，不是包含估計連線面積的 Total area；SRAM macro 已包含在 Total cell area，不可再加一次。
+
+### 這次實際證明了什麼？
+
+1. **既有單埠 SRAM 與單 MAC 可以透過重疊工作減少等待。** 本機已驗證 tap II=1、pixel／weight／last 配對、六模式 golden 與 reset 恢復；不是只增加 register 而沒有吞吐量收益。
+2. **這次新增管線暫存器沒有讓合成總面積變大，實測反而下降 2.35%。** 因此「新增 reg 必定增加整個設計面積」不成立；但仍不能證明單一 FSM、MUX 或某組 reg 分別貢獻多少，需受控實驗及細部報告才能歸因。
+3. **使用者回報本次合成 slack 全 MET。** 這支持本次合成設定下的時序結果，但不代表最高頻率提高、任意 period／PVT 都通過，也不能單憑 area 截圖宣稱 hold 或 gate timing 已通過。
+4. **若本次伺服器仍使用 5.2 ns，綜合新面積與本機 cycles，Area × Time 比較約降低 64.22%。** 這是合成面積＋RTL cycles 的比較，仍需新 gate 結果確認，不能稱為已完成最終驗收或已取得分數。
+
+同 period 的計算為：
+
+$$
+\frac{(Area\times Time)_{new}}{(Area\times Time)_{old}}
+=\frac{174355.547410}{178546.428143}
+	imes\frac{372768}{1017496}
+\approx0.357759
+$$
+
+也就是新值約為舊值的 35.78%，降幅約 64.22%。合成面積降幅與 cycle 降幅應相乘比較，不能直接相加。若本次 period 不是 5.2 ns，需再乘新舊 period 比後重算。
+
+### 尚未證明與下一步
+
+本次尚未提供 gate tb0～tb6、新 netlist／SDF timing-check log，以及完整 timing／lint 報告。下一步用此次合成產生的檔案跑 gate，核對輸出、cycles、finish 與 reset 以外的 timing warnings，並確認實際使用的 clock period。完成後才更新 [1151_hw3/report.txt](../1151_hw3/report.txt) 的繳交數據；目前保留舊版報告，不以部分新數字混填。
 
 ## 設計釐清：對齊、FSM、MUX 與面積
 
@@ -249,9 +287,9 @@ MUX 負責選擇，reg 負責保存，不能互相直接替代。本次是「狀
 
 原始疑問：「持續增加 reg，是否一直擴大面積？Timing 提升是否遠大於面積成本？」
 
-新增 weight／last／product 暫存器有儲存與 clock／reset 負載成本；部分 FSM／解碼可能簡化，工具也會重新最佳化，所以總面積可能增加或減少。移除 FSM 不保證抵銷新增 reg，尚無新 synthesis 報告便不能宣稱省面積。
+合成前的判斷（保留）：新增 weight／last／product 暫存器有儲存與 clock／reset 負載成本；部分 FSM／解碼可能簡化，工具也會重新最佳化，所以總面積可能增加或減少。移除 FSM 不保證抵銷新增 reg，沒有新 synthesis 報告就不能宣稱省面積。
 
-本次未複製整張影像 SRAM，也沒有增加多路乘法器，重點是用少量管線儲存提高既有資源利用率。已證明的是 cycles 減少 63.36%、同 period 速度約 2.73 倍；尚未證明最高頻率提高、新面積或最終 Area × Time。
+本次未複製整張影像 SRAM，也沒有增加多路乘法器，重點是用少量管線儲存提高既有資源利用率。合成後更新：cycles 減少 63.36%、同 period 速度約 2.73 倍，加上新總面積下降 2.35%；最高頻率提升與最終 gate 驗收仍未證明。
 
 定義新舊面積比為 r_A、clock period 比為 r_P：
 
@@ -280,9 +318,9 @@ $$
 - Hold：短路徑與 SRAM 地址／CEN 等介面的 hold 也需檢查，不能只看最大延遲的 setup 報告。調長 period 也不必然解決 hold。
 - 本機 Icarus 功能與 cycle 測試不能當成實體 timing signoff；II=1 是每拍可接受一筆，不代表那一拍必然能壓到 5.2 ns。
 
-下一個必要階段是此版本的伺服器 lint、重新 synthesis／STA，檢查 setup／hold 及 SRAM 相關約束，再用新 netlist／SDF 跑 gate 測試。取得新版本可通過的 period 與 Total cell area 後，才更新報告及 Area × Time 比較。
+當時要求重新 synthesis／STA，而不是假設舊版時序結論可沿用。後續使用者已回報新合成 slack 全 MET 並提供新面積；仍需核對完整 timing／lint 報告、實際 period，並用新 netlist／SDF 跑 gate。這次的 MET 回報不改變「加入管線本身不保證時序收斂」的原則。
 
-面試可說「已證明減少等待與提高 throughput，後端數據尚待確認」，不能說「已保證不會 slack violation」或「已證明 timing 提升遠大於面積成本」。
+合成前面試可說「已證明減少等待與提高 throughput，後端數據尚待確認」；合成後可更新為「本次總面積下降 2.35%，合成 slack 回報全 MET，gate 待驗證」。兩個階段都不能說「加入管線就保證不會 slack violation」。
 
 ## 面試 Note
 
@@ -291,6 +329,10 @@ $$
 > 難點是同步 SRAM 的回應時序，以及 pixel、weight、valid、padding、last 的對齊；最後一項必須真正累加完成，才能輸出及切換座標。
 >
 > 六模式功能與 reset 回歸通過，計分案例 cycles 減少 63.36%；新面積與後端 timing 仍待驗證。
+
+以上保留合成前的原始面試說法。**合成後補充版本：**
+
+> 本次連續 SRAM read 與 MAC 管線化使計分案例 cycles 減少 63.36%，合成 Total cell area 由 178546.428143 降至 174355.547410 um^2，約減少 2.35%；合成 slack 回報全 MET。若沿用 5.2 ns，Area × Time 比較約改善 64.22%，目前仍待新 netlist／SDF 的 gate 驗證。面積下降是整體合成結果，不能單獨歸因為移除 FSM。
 
 ### Reader 與整合 Reset 回歸
 
@@ -317,4 +359,4 @@ vvp /tmp/hw3_stream_reset.vvp
 
 檔內較早的 isolated MAC／single-outstanding wrapper 保留原架構的內部訊號假設，不列入本次連續版本的通過宣告；若要重新使用，必須先更新其握手／索引斷言。
 
-目前本機功能與官方 cycle 限制通過，但尚未執行此版本的伺服器 lint／synthesis／gate；只有 inherited-timescale 編譯警告。[1151_hw3/report.txt](../1151_hw3/report.txt) 保留先前後端通過版數值，不更新成未完成後端驗證的新版本。
+目前本機功能與官方 cycle 限制通過；本機編譯僅見 inherited-timescale 警告。伺服器 synthesis 面積已取得，使用者回報 slack 全 MET；尚未提供本次完整 lint／timing／gate 結果。[1151_hw3/report.txt](../1151_hw3/report.txt) 保留先前後端通過版數值，待新版本 gate 等必要檢查完成後再更新。
