@@ -1,13 +1,16 @@
 # Area × Time 優化總覽
 
+最新更新（2026-11-11）：四路 RTL 不變，改用 `set_max_area 0`＋`compile_ultra`，Total cell area 由 243288.658656 降為 **218543.961451 um^2**，減少 **10.17%**。公開 gate tb0～tb6 在 5.2 ns 全 PASS／SPEC Error 0，cycles 不變；另補齊 ADFP RTL tb0～tb6 PASS 截圖，正式 report 已一致更新。完整 log 的 reset 後 timing／SDF 問題、無 latch 及 hidden patterns 尚未獨立確認。實驗比較與證據界線見 [EDA 合成面積優化](optimize_area_by_EDA_syntcl.md)。下方原四路版面積與 20.64%／71.61% 比較保留為 EDA 優化前的歷史基準，不是目前正式面積。
+
 ## 方案索引
 
 | 順序 | 獨立筆記 | 目前狀態 |
 | --- | --- | --- |
 | 1 | [連續讀取＋單 MAC Pipeline](optimize_01_continuous_mac_pipeline.md) | 前版：本機官方、II=1、reset PASS；合成面積降 2.35%、slack 回報全 MET；gate 待驗證 |
-| 2 | [像素重用＋四路 MAC](optimize_02_pixel_reuse_parallel_mac.md) | 目前 RTL：本機與公開 gate tb0～tb6 結果 PASS，正式 report 已更新；area 243288.658656、所列五條路徑 MET；完整 log 檢查／hidden patterns 未確認，跨組重用／雙 buffer 未實作 |
+| 2 | [像素重用＋四路 MAC](optimize_02_pixel_reuse_parallel_mac.md) | 目前 RTL 架構，EDA 優化前 area 243288.658656；最新 area 218543.961451 見第五項。跨組重用／雙 buffer 未實作 |
 | 3 | [SRAM 選擇與面積](optimize_03_sram_area.md) | 比較與設計原則，尚未更換 SRAM |
-| 4 | [邏輯、權重儲存與合成選項](optimize_04_logic_synthesis_area.md) | 實驗提案，尚未實作 |
+| 4 | [邏輯、權重儲存與合成選項](optimize_04_logic_synthesis_area.md) | RTL 提案尚未實作；合成選項實驗結果見第五項 |
+| 5 | [EDA 合成面積優化](optimize_area_by_EDA_syntcl.md) | 目前設定：compile_ultra＋set_max_area 0；area 218543.961451，5.2 ns 公開 gate 全 PASS，正式 report 一致 |
 
 ## 基準與目前進度
 

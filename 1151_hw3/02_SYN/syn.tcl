@@ -48,7 +48,8 @@ check_timing > Report/check_timing.txt
 
 uniquify
 set_fix_multiple_port_nets -all -buffer_constants [get_designs *]
-compile
+set_max_area 0
+compile_ultra
 
 # Report Output
 current_design [get_designs ${DESIGN}]

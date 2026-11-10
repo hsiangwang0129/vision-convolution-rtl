@@ -9,4 +9,4 @@ Execution cycles for tb4: 56336
 Execution cycles for tb5: 77832
 Execution cycles for tb6: 77832
 
-Area: 243288.658656 (um^2)
+Area: 218543.961451 (um^2)
