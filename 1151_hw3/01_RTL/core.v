@@ -187,17 +187,35 @@ module core (                       //Don't modify interface
 		end
 	endfunction
 
+	function [12:0] tile_pixel_location;
+		input [5:0] output_row;
+		input [5:0] output_col;
+		input [7:0] kernel_size;
+		input [2:0] tile_row;
+		input [2:0] tile_col;
+		reg signed [7:0] padding;
+		reg signed [7:0] source_row;
+		reg signed [7:0] source_col;
+		begin
+			padding = kernel_size == 8'd5 ? 8'sd2 : 8'sd1;
+			source_row = $signed({2'b00, output_row}) +
+				$signed({5'b00000, tile_row}) - padding;
+			source_col = $signed({2'b00, output_col}) +
+				$signed({5'b00000, tile_col}) - padding;
+			tile_pixel_location = 13'd0;
+			if (source_row >= 8'sd0 && source_row < 8'sd64 &&
+				source_col >= 8'sd0 && source_col < 8'sd64)
+				tile_pixel_location = {1'b1, source_row[5:0], source_col[5:0]};
+		end
+	endfunction
+
 	wire mac_start;
 	wire mac_pixel_valid;
-	wire [7:0] mac_pixel_data;
 	wire [7:0] mac_precision;
-	wire signed [15:0] mac_product;
-    reg signed [15:0] mac_product_reg;
-    reg mac_product_valid;
+	reg mac_product_valid;
 	reg mac_product_last;
-	reg [7:0] tap_read_weight, tap_capture_weight, tap_pixel_weight;
-	reg tap_read_last, tap_capture_last, tap_pixel_last;
-	wire signed [20:0] mac_next_sum;
+	wire [7:0] tap_pixel_weight;
+	wire tap_pixel_last;
 	reg mac_busy;
 	reg mac_finalize_pending;
 	localparam [1:0] POINT_WAIT = 2'd0;
@@ -207,14 +225,25 @@ module core (                       //Don't modify interface
 	reg [1:0] point_state;
 	reg [4:0] mac_term_index;
 	reg [4:0] mac_issue_index;
-	reg signed [20:0] mac_sum;
-	reg [7:0] mac_result;
 	reg mac_result_valid;
 	reg [7:0] mac_kernel_size;
 	reg [5:0] mac_output_row;
 	reg [5:0] mac_output_col;
 	reg [2:0] tap_row;
 	reg [2:0] tap_col;
+	reg [7:0] tile_mem [0:39];
+	reg tile_ready;
+	reg [5:0] tile_issue_count;
+	reg [5:0] tile_capture_count;
+	reg [2:0] tile_read_row, tile_read_col;
+	reg [2:0] tile_write_row, tile_write_col;
+	wire [3:0] tile_width;
+	wire [5:0] tile_total;
+	wire [5:0] tile_mac_addr;
+	wire signed [15:0] lane_product [0:3];
+	reg signed [15:0] lane_product_reg [0:3];
+	reg signed [20:0] lane_sum [0:3];
+	reg [7:0] lane_result [0:3];
 	wire tap_pending;
 	wire tap_sram_owned;
 	wire tap_request_valid;
@@ -228,16 +257,20 @@ module core (                       //Don't modify interface
 	wire [7:0] tap_pixel_data;
 
 	assign mac_start = i_rst_n && tap_sram_owned && !mac_busy &&
-					   (weight_total != 5'd0) && point_state == POINT_START;
-	// TAP 1: Call source_pixel_location with output row/col, K, and tap row/col.
-	assign tap_location = source_pixel_location(mac_output_row, mac_output_col, mac_kernel_size, tap_row, tap_col);
+		(weight_total != 5'd0) && point_state == POINT_START;
+	assign tile_width = {1'b0, mac_kernel_size[2:0]} + 4'd3;
+	assign tile_total = mac_kernel_size == 8'd3 ? 6'd18 :
+		mac_kernel_size == 8'd4 ? 6'd28 : 6'd40;
+	assign tile_mac_addr = {tap_row, tap_col};
+	assign tap_location = tile_pixel_location(mac_output_row, mac_output_col,
+		mac_kernel_size, tile_read_row, tile_read_col);
 	assign tap_sram_q = sram_q;
-	assign mac_pixel_valid = tap_pixel_valid && mac_busy;
-	assign mac_pixel_data = tap_pixel_data;
-	//  Do not issue Tap Request during result processing.
-	assign tap_request_valid = i_rst_n && tap_sram_owned &&
-							mac_busy && mac_issue_index < weight_total &&
-							!mac_finalize_pending;
+	assign mac_pixel_valid = i_rst_n && mac_busy && tile_ready &&
+		mac_issue_index < weight_total && !mac_finalize_pending;
+	assign tap_pixel_weight = weight_mem[mac_issue_index];
+	assign tap_pixel_last = mac_issue_index == weight_total - 5'd1;
+	assign tap_request_valid = i_rst_n && tap_sram_owned && mac_busy &&
+		!tile_ready && tile_issue_count < tile_total;
 	always @(posedge i_clk or negedge i_rst_n) begin
 		if (!i_rst_n) begin
 			point_state <= POINT_WAIT;
@@ -254,21 +287,15 @@ module core (                       //Don't modify interface
 						point_state <= POINT_RUN;
 				end
 				POINT_RUN: begin
-					// TODO POINT 1: Advance only when the current point has a completed result.
 					if (mac_result_valid) begin
-						// TODO POINT 2: Is this output position the last point of the image?
-						if (mac_output_row == 6'd63 && mac_output_col == 6'd63) begin
+						if (mac_output_row == 6'd63 && mac_output_col == 6'd60) begin
 							point_state <= POINT_DONE;
 						end else begin
-							// TODO POINT 3: Is this the last column of the output row?
-							if (mac_output_col == 6'd63) begin
-								// TODO POINT 4: Move to the next output row.
+							if (mac_output_col == 6'd60) begin
 								mac_output_row <= mac_output_row + 6'd1;
-								// TODO POINT 5: Return to the first output column.
 								mac_output_col <= 6'd0;
 							end else begin
-								// TODO POINT 6: Move to the next column; keep the row.
-								mac_output_col <= mac_output_col + 6'd1;
+								mac_output_col <= mac_output_col + 6'd4;
 							end
 							point_state <= POINT_START;
 						end
@@ -295,30 +322,60 @@ module core (                       //Don't modify interface
 		.o_pixel_data (tap_pixel_data)
 	);
 
-	assign tap_pending = mac_busy && mac_issue_index != mac_term_index;
+	assign tap_pending = mac_busy && !tile_ready && tile_issue_count != tile_capture_count;
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			tile_ready <= 1'b0;
+			tile_issue_count <= 6'd0;
+			tile_capture_count <= 6'd0;
+			tile_read_row <= 3'd0;
+			tile_read_col <= 3'd0;
+			tile_write_row <= 3'd0;
+			tile_write_col <= 3'd0;
+		end else if (mac_start) begin
+			tile_ready <= 1'b0;
+			tile_issue_count <= 6'd0;
+			tile_capture_count <= 6'd0;
+			tile_read_row <= 3'd0;
+			tile_read_col <= 3'd0;
+			tile_write_row <= 3'd0;
+			tile_write_col <= 3'd0;
+		end else begin
+			if (tap_request_valid && tap_request_ready) begin
+				tile_issue_count <= tile_issue_count + 6'd1;
+				if ({1'b0, tile_read_col} == tile_width - 4'd1) begin
+					tile_read_col <= 3'd0;
+					tile_read_row <= tile_read_row + 3'd1;
+				end else begin
+					tile_read_col <= tile_read_col + 3'd1;
+				end
+			end
+			if (tap_pixel_valid && mac_busy && !tile_ready) begin
+				tile_mem[{tile_write_row, tile_write_col}] <= tap_pixel_data;
+				tile_capture_count <= tile_capture_count + 6'd1;
+				if (tile_capture_count == tile_total - 6'd1)
+					tile_ready <= 1'b1;
+				if ({1'b0, tile_write_col} == tile_width - 4'd1) begin
+					tile_write_col <= 3'd0;
+					tile_write_row <= tile_write_row + 3'd1;
+				end else begin
+					tile_write_col <= tile_write_col + 3'd1;
+				end
+			end
+		end
+	end
+
 	always @(posedge i_clk or negedge i_rst_n) begin
 		if (!i_rst_n) begin
 			mac_issue_index <= 5'd0;
 			tap_row <= 3'd0;
 			tap_col <= 3'd0;
-			tap_read_weight <= 8'd0;
-			tap_capture_weight <= 8'd0;
-			tap_pixel_weight <= 8'd0;
-			tap_read_last <= 1'b0;
-			tap_capture_last <= 1'b0;
-			tap_pixel_last <= 1'b0;
 		end else begin
-			tap_capture_weight <= tap_read_weight;
-			tap_pixel_weight <= tap_capture_weight;
-			tap_capture_last <= tap_read_last;
-			tap_pixel_last <= tap_capture_last;
 			if (mac_start) begin
 				mac_issue_index <= 5'd0;
 				tap_row <= 3'd0;
 				tap_col <= 3'd0;
-			end else if (tap_request_valid && tap_request_ready) begin
-				tap_read_weight <= weight_mem[mac_issue_index];
-				tap_read_last <= mac_issue_index == weight_total - 5'd1;
+			end else if (mac_pixel_valid) begin
 				mac_issue_index <= mac_issue_index + 5'd1;
 				if (tap_col == mac_kernel_size - 8'd1) begin
 					tap_col <= 3'd0;
@@ -332,35 +389,46 @@ module core (                       //Don't modify interface
 
 	assign mac_precision = (track_mode == 3'd2 || track_mode == 3'd4 ||
 							  track_mode == 3'd6) ? 8'd8 : 8'd4;
-	assign mac_product = multiply_pixel_weight(
-		mac_pixel_data, tap_pixel_weight, mac_precision
-	);
-
-    always @(posedge i_clk or negedge i_rst_n) begin
-        if (!i_rst_n) begin
-            mac_product_reg <= 16'sd0;
-            mac_product_valid <= 1'b0;
-			mac_product_last <= 1'b0;
-        end else begin
-            mac_product_valid <= mac_pixel_valid &&
-                                 mac_busy && !mac_finalize_pending;
-            if (mac_pixel_valid && mac_busy &&
-				!mac_finalize_pending) begin
-                mac_product_reg <= mac_product;
-				mac_product_last <= tap_pixel_last;
+	genvar lane;
+	generate
+		for (lane = 0; lane < 4; lane = lane + 1) begin : g_mac_lane
+			localparam [5:0] LANE_OFFSET = lane;
+			assign lane_product[lane] = multiply_pixel_weight(
+				tile_mem[tile_mac_addr + LANE_OFFSET], tap_pixel_weight, mac_precision);
+			always @(posedge i_clk or negedge i_rst_n) begin
+				if (!i_rst_n) begin
+					lane_product_reg[lane] <= 16'sd0;
+					lane_sum[lane] <= 21'sd0;
+					lane_result[lane] <= 8'd0;
+				end else begin
+					if (mac_pixel_valid)
+						lane_product_reg[lane] <= lane_product[lane];
+					if (mac_start)
+						lane_sum[lane] <= 21'sd0;
+					else if (mac_product_valid && mac_busy && !mac_finalize_pending)
+						lane_sum[lane] <= accumulate_product(lane_sum[lane], lane_product_reg[lane]);
+					if (mac_finalize_pending)
+						lane_result[lane] <= round_and_clamp(lane_sum[lane]);
+				end
 			end
-        end
-    end	
+		end
+	endgenerate
 
-	// MAC 2: Add mac_product to mac_sum with the existing accumulation helper.
-	assign mac_next_sum = accumulate_product(mac_sum, mac_product_reg);
+	always @(posedge i_clk or negedge i_rst_n) begin
+		if (!i_rst_n) begin
+			mac_product_valid <= 1'b0;
+			mac_product_last <= 1'b0;
+		end else begin
+			mac_product_valid <= mac_pixel_valid;
+			if (mac_pixel_valid)
+				mac_product_last <= tap_pixel_last;
+		end
+	end
 
 	always @(posedge i_clk or negedge i_rst_n) begin
 		if (!i_rst_n) begin
 			mac_busy <= 1'b0;
 			mac_term_index <= 5'd0;
-			mac_sum <= 21'sd0;
-			mac_result <= 8'd0;
 			mac_result_valid <= 1'b0;
 			mac_finalize_pending <= 1'b0;
 		end else begin
@@ -369,16 +437,12 @@ module core (                       //Don't modify interface
 				if (mac_start && weights_loaded && weight_total != 5'd0) begin
 					mac_busy <= 1'b1;
 					mac_term_index <= 5'd0;
-					mac_sum <= 21'sd0;
 				end
 			end else if (mac_finalize_pending) begin
-				mac_result <= round_and_clamp(mac_sum);
 				mac_result_valid <= 1'b1;
 				mac_busy <= 1'b0;
 				mac_finalize_pending <= 1'b0;
 			end else if (mac_product_valid) begin
-				// MAC 3: Save the sum that includes this term's product.
-				mac_sum <= mac_next_sum;
 				mac_term_index <= mac_term_index + 5'd1;
 				if (mac_product_last) begin
 					mac_finalize_pending <= 1'b1;
@@ -833,13 +897,19 @@ module core (                       //Don't modify interface
 					o_out_data2 <= 8'd0;
 					o_exe_finish <= 1'b1;
 				end
-			// OUTPUT 1: Send only when MAC reports a new completed result.
 			end else if (config_sent && mac_result_valid) begin
-				// OUTPUT 2: Copy the completed eight-bit result.
-				o_out_data1 <= mac_result;
-				// OUTPUT 3: Set the linear address for the completed output position.
-				o_out_addr1 <= 64 * mac_output_row + mac_output_col;
+				o_out_data1 <= lane_result[0];
+				o_out_data2 <= lane_result[1];
+				o_out_data3 <= lane_result[2];
+				o_out_data4 <= lane_result[3];
+				o_out_addr1 <= {mac_output_row, mac_output_col};
+				o_out_addr2 <= {mac_output_row, mac_output_col} + 12'd1;
+				o_out_addr3 <= {mac_output_row, mac_output_col} + 12'd2;
+				o_out_addr4 <= {mac_output_row, mac_output_col} + 12'd3;
 				o_out_valid1 <= 1'b1;
+				o_out_valid2 <= 1'b1;
+				o_out_valid3 <= 1'b1;
+				o_out_valid4 <= 1'b1;
 			end
 		end
 	end

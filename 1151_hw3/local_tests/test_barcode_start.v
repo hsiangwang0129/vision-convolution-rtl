@@ -2648,6 +2648,7 @@ module streaming_reader_tb;
 endmodule
 
 module integrated_reset_tb;
+    parameter STRESS_ARITHMETIC = 0;
     reg clk = 1'b0;
     reg rst_n = 1'b1;
     reg in_valid = 1'b0;
@@ -2666,16 +2667,27 @@ module integrated_reset_tb;
     reg finalize_due = 1'b0;
     reg last_term_due = 1'b0;
     reg product_capture_due = 1'b0;
-    reg signed [15:0] expected_product;
-    reg signed [20:0] sum_before_capture;
-    reg signed [20:0] expected_sum;
+    reg signed [15:0] expected_product [0:3];
+    reg signed [20:0] expected_sum [0:3];
     integer issued_terms = 0;
     integer pixel_terms = 0;
     integer consumed_terms = 0;
     integer reference_row;
     integer reference_col;
     integer reference_pixel;
-    integer reference_sum = 0;
+    integer reference_sum [0:3];
+    integer mac_input_terms = 0;
+    integer mac_first_cycle = 0;
+    integer monitor_lane;
+    integer output_lane;
+    integer reset_lane;
+    integer captured_slot;
+    reg tile_capture_due;
+    reg [7:0] captured_value;
+    reg [4095:0] seen_addresses = 4096'd0;
+    wire [7:0] output_data [0:3];
+    wire [11:0] output_addr [0:3];
+    integer prefetch_overlaps = 0;
     integer overlapping_cycles = 0;
     integer point_first_cycle = 0;
     integer monitor_cycle = 0;
@@ -2706,6 +2718,42 @@ module integrated_reset_tb;
 
     always #2.5 clk = !clk;
 
+    assign output_data[0] = out_data1;
+    assign output_data[1] = out_data2;
+    assign output_data[2] = out_data3;
+    assign output_data[3] = out_data4;
+    assign output_addr[0] = out_addr1;
+    assign output_addr[1] = out_addr2;
+    assign output_addr[2] = out_addr3;
+    assign output_addr[3] = out_addr4;
+
+    function integer source_reference;
+        input integer output_index;
+        input integer tap_index;
+        integer source_row;
+        integer source_col;
+        begin
+            source_row = output_index / 64 + tap_index / selected_k - (selected_k - 1) / 2;
+            source_col = output_index % 64 + tap_index % selected_k - (selected_k - 1) / 2;
+            source_reference = 0;
+            if (source_row >= 0 && source_row < 64 && source_col >= 0 && source_col < 64)
+                source_reference = image_mem[source_row * 64 + source_col];
+        end
+    endfunction
+
+    function integer weight_reference;
+        input integer tap_index;
+        integer decoded_weight;
+        begin
+            decoded_weight = weight_mem[tap_index];
+            if (selected_w == 4)
+                decoded_weight = (decoded_weight / 16) * 16;
+            if (decoded_weight >= 128)
+                decoded_weight = decoded_weight - 256;
+            weight_reference = decoded_weight;
+        end
+    endfunction
+
     always @(posedge clk) begin
         if (rst_n) begin
             monitor_cycle = monitor_cycle + 1;
@@ -2716,24 +2764,28 @@ module integrated_reset_tb;
                             u_core.mac_term_index == u_core.weight_total - 1;
             product_capture_due = u_core.mac_pixel_valid &&
                                   u_core.mac_busy && !finalize_due;
-            sum_before_capture = u_core.mac_sum;
-            expected_sum = sum_before_capture;
+            tile_capture_due = u_core.tap_pixel_valid && u_core.mac_busy && !u_core.tile_ready;
+            for (monitor_lane = 0; monitor_lane < 4; monitor_lane = monitor_lane + 1)
+                expected_sum[monitor_lane] = u_core.lane_sum[monitor_lane];
             if (u_core.mac_start) begin
                 issued_terms = 0;
                 pixel_terms = 0;
                 consumed_terms = 0;
-                reference_sum = 0;
-                expected_sum = 21'sd0;
+                mac_input_terms = 0;
+                for (monitor_lane = 0; monitor_lane < 4; monitor_lane = monitor_lane + 1) begin
+                    reference_sum[monitor_lane] = 0;
+                    expected_sum[monitor_lane] = 21'sd0;
+                end
             end
             if (u_core.tap_request_valid && u_core.tap_request_ready) begin
                 if (issued_terms == 0)
                     point_first_cycle = monitor_cycle;
-                if (issued_terms >= selected_k * selected_k ||
-                    u_core.mac_issue_index !== issued_terms ||
+                if (issued_terms >= selected_k * (selected_k + 3) ||
+                    u_core.tile_issue_count !== issued_terms ||
                     monitor_cycle != point_first_cycle + issued_terms)
-                    $fatal(1, "Tap requests must be ordered with II=1");
-                reference_row = output_count / 64 + issued_terms / selected_k - (selected_k - 1) / 2;
-                reference_col = output_count % 64 + issued_terms % selected_k - (selected_k - 1) / 2;
+                    $fatal(1, "Tile requests must be ordered with II=1");
+                reference_row = output_count / 64 + issued_terms / (selected_k + 3) - (selected_k - 1) / 2;
+                reference_col = output_count % 64 + issued_terms % (selected_k + 3) - (selected_k - 1) / 2;
                 if (u_core.tap_location[12] !==
                     (reference_row >= 0 && reference_row < 64 && reference_col >= 0 && reference_col < 64))
                     $fatal(1, "Issue padding mismatch");
@@ -2742,51 +2794,62 @@ module integrated_reset_tb;
                     $fatal(1, "Issue address mismatch");
                 issued_terms = issued_terms + 1;
             end
-            if (product_capture_due) begin
+            if (tile_capture_due) begin
                 if (pixel_terms >= issued_terms)
                     $fatal(1, "Pixel without an accepted request");
-                reference_row = output_count / 64 + pixel_terms / selected_k - (selected_k - 1) / 2;
-                reference_col = output_count % 64 + pixel_terms % selected_k - (selected_k - 1) / 2;
+                reference_row = output_count / 64 + pixel_terms / (selected_k + 3) - (selected_k - 1) / 2;
+                reference_col = output_count % 64 + pixel_terms % (selected_k + 3) - (selected_k - 1) / 2;
                 reference_pixel = 0;
                 if (reference_row >= 0 && reference_row < 64 && reference_col >= 0 && reference_col < 64)
                     reference_pixel = image_mem[reference_row * 64 + reference_col];
-                if (u_core.mac_pixel_data !== reference_pixel ||
-                    u_core.tap_pixel_weight !== weight_mem[pixel_terms] ||
-                    u_core.tap_pixel_last !== (pixel_terms == selected_k * selected_k - 1))
-                    $fatal(1, "Pixel/weight/last alignment failed at tap %0d", pixel_terms);
-                expected_weight = weight_mem[pixel_terms];
-                if (selected_w == 4)
-                    expected_weight = (expected_weight / 16) * 16;
-                if (expected_weight >= 128)
-                    expected_weight = expected_weight - 256;
-                expected_product = reference_pixel * expected_weight;
+                if (u_core.tap_pixel_data !== reference_pixel ||
+                    u_core.tile_capture_count !== pixel_terms ||
+                    u_core.tile_write_row !== pixel_terms / (selected_k + 3) ||
+                    u_core.tile_write_col !== pixel_terms % (selected_k + 3))
+                    $fatal(1, "Tile pixel/write-order mismatch at slot %0d", pixel_terms);
+                captured_slot = pixel_terms / (selected_k + 3) * 8 + pixel_terms % (selected_k + 3);
+                captured_value = reference_pixel;
                 pixel_terms = pixel_terms + 1;
             end
+            if (product_capture_due) begin
+                if (mac_input_terms == 0)
+                    mac_first_cycle = monitor_cycle;
+                if (!u_core.tile_ready || pixel_terms != selected_k * (selected_k + 3) ||
+                    u_core.mac_issue_index !== mac_input_terms ||
+                    monitor_cycle != mac_first_cycle + mac_input_terms ||
+                    u_core.tap_pixel_weight !== weight_mem[mac_input_terms] ||
+                    u_core.tap_pixel_last !== (mac_input_terms == selected_k * selected_k - 1))
+                    $fatal(1, "Four-lane issue/weight/last mismatch");
+                for (monitor_lane = 0; monitor_lane < 4; monitor_lane = monitor_lane + 1) begin
+                    expected_product[monitor_lane] = source_reference(output_count + monitor_lane, mac_input_terms) * weight_reference(mac_input_terms);
+                    if (u_core.lane_product[monitor_lane] !== expected_product[monitor_lane])
+                        $fatal(1, "Lane input mismatch lane=%0d tap=%0d", monitor_lane, mac_input_terms);
+                end
+                mac_input_terms = mac_input_terms + 1;
+            end
             if (u_core.mac_product_valid) begin
-                reference_row = output_count / 64 + consumed_terms / selected_k - (selected_k - 1) / 2;
-                reference_col = output_count % 64 + consumed_terms % selected_k - (selected_k - 1) / 2;
-                reference_pixel = 0;
-                if (reference_row >= 0 && reference_row < 64 && reference_col >= 0 && reference_col < 64)
-                    reference_pixel = image_mem[reference_row * 64 + reference_col];
-                expected_weight = weight_mem[consumed_terms];
-                if (selected_w == 4)
-                    expected_weight = (expected_weight / 16) * 16;
-                if (expected_weight >= 128)
-                    expected_weight = expected_weight - 256;
-                if (consumed_terms >= pixel_terms ||
+                if (consumed_terms >= mac_input_terms ||
                     u_core.mac_term_index !== consumed_terms ||
-                    $signed(u_core.mac_product_reg) !== reference_pixel * expected_weight ||
                     u_core.mac_product_last !== (consumed_terms == selected_k * selected_k - 1))
                     $fatal(1, "Consumed product/last/order mismatch at tap %0d", consumed_terms);
-                reference_sum = reference_sum + reference_pixel * expected_weight;
-                expected_sum = reference_sum;
+                for (monitor_lane = 0; monitor_lane < 4; monitor_lane = monitor_lane + 1) begin
+                    reference_pixel = source_reference(output_count + monitor_lane, consumed_terms);
+                    expected_weight = weight_reference(consumed_terms);
+                    if ($signed(u_core.lane_product_reg[monitor_lane]) !== reference_pixel * expected_weight)
+                        $fatal(1, "Registered product mismatch lane=%0d tap=%0d", monitor_lane, consumed_terms);
+                    reference_sum[monitor_lane] = reference_sum[monitor_lane] + reference_pixel * expected_weight;
+                    expected_sum[monitor_lane] = reference_sum[monitor_lane];
+                end
                 consumed_terms = consumed_terms + 1;
             end
-            if (u_core.tap_request_valid && u_core.mac_pixel_valid && u_core.mac_product_valid)
+            if (u_core.mac_pixel_valid && u_core.mac_product_valid)
                 overlapping_cycles = overlapping_cycles + 1;
-            if (finalize_due && (issued_terms != selected_k * selected_k ||
-                                 pixel_terms != issued_terms || consumed_terms != issued_terms ||
-                                 u_core.mac_sum !== expected_sum || u_core.tap_pending !== 1'b0))
+            if (u_core.tap_request_valid && u_core.tap_pixel_valid)
+                prefetch_overlaps = prefetch_overlaps + 1;
+            if (finalize_due && (issued_terms != selected_k * (selected_k + 3) ||
+                                 pixel_terms != issued_terms ||
+                                 consumed_terms != selected_k * selected_k ||
+                                 mac_input_terms != consumed_terms || u_core.tap_pending !== 1'b0))
                 $fatal(1, "Finalization before pipeline drain");
             if (finalize_due && (u_core.tap_request_valid !== 1'b0 ||
                                  u_core.mac_busy !== 1'b1))
@@ -2796,7 +2859,7 @@ module integrated_reset_tb;
             if (u_core.mac_start) begin
                 if (configuration_count != 1 || !u_core.weights_loaded ||
                     u_core.point_state !== u_core.POINT_START ||
-                    u_core.mac_busy !== 1'b0 || start_count != output_count ||
+                    u_core.mac_busy !== 1'b0 || start_count * 4 != output_count ||
                     u_core.mac_output_row !== output_count / 64 ||
                     u_core.mac_output_col !== output_count % 64)
                     $fatal(1, "Reset recovery start/coordinate failed, scenario=%0d", scenario);
@@ -2805,11 +2868,14 @@ module integrated_reset_tb;
             #0.25;
             if (u_core.mac_product_valid !== product_capture_due)
                 $fatal(1, "Product valid must follow the accepted pixel by one stage");
-            if (product_capture_due &&
-                u_core.mac_product_reg !== expected_product)
-                $fatal(1, "Product register mismatch");
-            if (u_core.mac_busy && !u_core.mac_start && u_core.mac_sum !== expected_sum)
-                $fatal(1, "Accumulator must consume exactly the previous registered product");
+            if (tile_capture_due && u_core.tile_mem[captured_slot] !== captured_value)
+                $fatal(1, "Tile buffer stored the wrong pixel");
+            for (monitor_lane = 0; monitor_lane < 4; monitor_lane = monitor_lane + 1) begin
+                if (product_capture_due && u_core.lane_product_reg[monitor_lane] !== expected_product[monitor_lane])
+                    $fatal(1, "Product register mismatch lane=%0d", monitor_lane);
+                if (u_core.mac_busy && !u_core.mac_start && u_core.lane_sum[monitor_lane] !== expected_sum[monitor_lane])
+                    $fatal(1, "Accumulator mismatch lane=%0d", monitor_lane);
+            end
             if (last_term_due && (u_core.mac_finalize_pending !== 1'b1 ||
                                   u_core.mac_result_valid !== 1'b0 ||
                                   u_core.mac_busy !== 1'b1))
@@ -2823,8 +2889,8 @@ module integrated_reset_tb;
             if (u_core.weights_loaded && configuration_count == 1 &&
                 out_valid1 !== result_due)
                 $fatal(1, "Reset recovery stale/missing result pulse");
-            if (exe_finish && (output_count != 4096 || start_count != 4096 ||
-                               result_count != 4096))
+            if (exe_finish && (output_count != 4096 || start_count != 1024 ||
+                               result_count != 1024 || seen_addresses !== {4096{1'b1}}))
                 $fatal(1, "Reset recovery finish before complete new image");
         end
     end
@@ -2843,16 +2909,20 @@ module integrated_reset_tb;
                         $fatal(1, "Reset recovery configuration mismatch or duplicate");
                     configuration_count = configuration_count + 1;
                 end
-                4'b0001: begin
+                4'b1111: begin
                     if (configuration_count != 1 || output_count >= 4096 ||
-                        out_addr1 !== output_count ||
-                        out_data1 !== golden_mem[output_count] ||
-                        out_data2 !== selected_w ||
-                        result_count != output_count + 1 ||
-                        start_count != output_count + 1)
-                        $fatal(1, "Reset recovery golden/address/count failed, scenario=%0d addr=%0d got=%0d expected=%0d",
-                               scenario, output_count, out_data1, golden_mem[output_count]);
-                    output_count = output_count + 1;
+                        result_count * 4 != output_count + 4 ||
+                        start_count * 4 != output_count + 4)
+                        $fatal(1, "Four-output group count mismatch");
+                    for (output_lane = 0; output_lane < 4; output_lane = output_lane + 1) begin
+                        if (output_addr[output_lane] !== output_count + output_lane ||
+                            output_data[output_lane] !== golden_mem[output_count + output_lane] ||
+                            seen_addresses[output_addr[output_lane]] !== 1'b0)
+                            $fatal(1, "Four-port golden/address/duplicate mismatch scenario=%0d lane=%0d addr=%0d",
+                                   scenario, output_lane, output_count + output_lane);
+                        seen_addresses[output_addr[output_lane]] = 1'b1;
+                    end
+                    output_count = output_count + 4;
                 end
                 default: $fatal(1, "Reset recovery invalid/unknown output valids");
             endcase
@@ -2876,7 +2946,10 @@ module integrated_reset_tb;
             issued_terms = 0;
             pixel_terms = 0;
             consumed_terms = 0;
-            reference_sum = 0;
+            mac_input_terms = 0;
+            seen_addresses = 4096'd0;
+            for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1)
+                reference_sum[reset_lane] = 0;
             result_due = 1'b0;
             #0.25;
             if (u_core.point_state !== u_core.POINT_WAIT ||
@@ -2885,9 +2958,9 @@ module integrated_reset_tb;
                 u_core.mac_finalize_pending !== 1'b0 ||
                 u_core.mac_product_valid !== 1'b0 ||
                 u_core.mac_product_last !== 1'b0 ||
-                u_core.mac_product_reg !== 16'sd0 ||
-                u_core.mac_result_valid !== 1'b0 || u_core.mac_result !== 8'd0 ||
-                u_core.mac_sum !== 21'sd0 || u_core.mac_term_index !== 5'd0 ||
+                u_core.mac_result_valid !== 1'b0 || u_core.mac_term_index !== 5'd0 ||
+                u_core.tile_ready !== 1'b0 || u_core.tile_issue_count !== 6'd0 ||
+                u_core.tile_capture_count !== 6'd0 ||
                 {u_core.tap_row, u_core.tap_col} !== 6'd0 ||
                 u_core.mac_issue_index !== 5'd0 ||
                 u_core.u_source_reader.read_valid !== 1'b0 ||
@@ -2903,6 +2976,11 @@ module integrated_reset_tb;
                 {out_data1, out_data2, out_data3, out_data4} !== 32'd0 ||
                 {out_addr1, out_addr2, out_addr3, out_addr4} !== 48'd0)
                 $fatal(1, "Asynchronous integrated reset failed before next clock edge");
+            for (reset_lane = 0; reset_lane < 4; reset_lane = reset_lane + 1)
+                if (u_core.lane_product_reg[reset_lane] !== 16'sd0 ||
+                    u_core.lane_sum[reset_lane] !== 21'sd0 ||
+                    u_core.lane_result[reset_lane] !== 8'd0)
+                    $fatal(1, "Reset did not clear lane %0d", reset_lane);
             if (image_present)
                 for (image_index = 0; image_index < 4096; image_index = image_index + 1)
                     if (u_core.u_image_sram.mem[image_index] !== reset_snapshot[image_index])
@@ -2953,6 +3031,8 @@ module integrated_reset_tb;
         integer image_index;
         integer weight_index;
         integer term_count;
+        integer golden_sum;
+        integer golden_value;
         begin
             selected_k = (pattern_number + 1) / 2 + 2;
             selected_w = pattern_number % 2 ? 4 : 8;
@@ -2960,6 +3040,27 @@ module integrated_reset_tb;
             $readmemh($sformatf("../00_TESTBED/PATTERNS/image_tb%0d.dat", pattern_number), image_mem);
             $readmemh($sformatf("../00_TESTBED/PATTERNS/weight_tb%0d.dat", pattern_number), weight_mem, 0, term_count - 1);
             $readmemh($sformatf("../00_TESTBED/PATTERNS/golden_tb%0d.dat", pattern_number), golden_mem);
+            if (STRESS_ARITHMETIC) begin
+                for (image_index = 0; image_index < 4096; image_index = image_index + 1)
+                    image_mem[image_index] = 8'hfe | {7'd0, image_mem[image_index][0]};
+                for (weight_index = 0; weight_index < term_count; weight_index = weight_index + 1) begin
+                    case (pattern_number)
+                        1: weight_mem[weight_index] = 8'h8f;
+                        2: weight_mem[weight_index] = 8'h7f;
+                        3: weight_mem[weight_index] = weight_index % 2 ? 8'h8f : 8'h7f;
+                        4: weight_mem[weight_index] = weight_index % 2 ? 8'h80 : 8'h7f;
+                        5: weight_mem[weight_index] = 8'h7f;
+                        6: weight_mem[weight_index] = 8'h80;
+                    endcase
+                end
+                for (image_index = 0; image_index < 4096; image_index = image_index + 1) begin
+                    golden_sum = 0;
+                    for (weight_index = 0; weight_index < term_count; weight_index = weight_index + 1)
+                        golden_sum = golden_sum + source_reference(image_index, weight_index) * weight_reference(weight_index);
+                    golden_value = golden_sum > 0 ? (golden_sum + 64) / 128 : 0;
+                    golden_mem[image_index] = golden_value > 255 ? 255 : golden_value;
+                end
+            end
             for (image_index = 0; image_index < 4096; image_index = image_index + 4)
                 send_reset_word({image_mem[image_index], image_mem[image_index + 1],
                                  image_mem[image_index + 2], image_mem[image_index + 3]});
@@ -2997,9 +3098,8 @@ module integrated_reset_tb;
                 case (phase)
                     0: reached = output_count >= 1 && u_core.tap_pending === 1'b1 &&
                                  u_core.u_source_reader.read_valid === 1'b1 &&
-                                 u_core.u_source_reader.capture_valid === 1'b1 &&
-                                 u_core.mac_product_valid === 1'b1;
-                    1: reached = u_core.mac_busy === 1'b1 && u_core.mac_sum != 0 &&
+                                 u_core.u_source_reader.capture_valid === 1'b1;
+                    1: reached = u_core.mac_busy === 1'b1 && u_core.lane_sum[0] != 0 &&
                                  u_core.mac_term_index > 0 &&
                                  u_core.mac_term_index < u_core.weight_total - 1;
                     2: reached = output_count >= 1 &&
@@ -3007,6 +3107,7 @@ module integrated_reset_tb;
                                  u_core.mac_busy === 1'b0 && u_core.mac_start === 1'b1;
                     3: reached = u_core.mac_finalize_pending === 1'b1;
                     4: reached = u_core.mac_product_valid === 1'b1;
+                    5: reached = u_core.tile_ready === 1'b1 && u_core.mac_issue_index == 0;
                     default: $fatal(1, "Unknown reset interruption phase");
                 endcase
             end
@@ -3014,7 +3115,7 @@ module integrated_reset_tb;
                 $fatal(1, "Reset interruption coverage timeout, phase=%0d scan_done=%b starts=%0d outputs=%0d",
                        phase, u_core.scan_done, start_count, output_count);
             $display("CHECK: interrupt tb%0d phase=%0d output=%0d index=%0d sum=%0d at %0t",
-                     scenario, phase, output_count, u_core.mac_term_index, u_core.mac_sum, $time);
+                     scenario, phase, output_count, u_core.mac_term_index, u_core.lane_sum[0], $time);
         end
     endtask
 
@@ -3024,8 +3125,8 @@ module integrated_reset_tb;
         begin
             wait (exe_finish === 1'b1);
             #0.5;
-            if (configuration_count != 1 || start_count != 4096 ||
-                result_count != 4096 || output_count != 4096)
+            if (configuration_count != 1 || start_count != 1024 ||
+                result_count != 1024 || output_count != 4096 || seen_addresses !== {4096{1'b1}})
                 $fatal(1, "Recovered image incomplete");
             held_data = out_data1;
             for (image_index = 0; image_index < 4096; image_index = image_index + 1)
@@ -3041,8 +3142,8 @@ module integrated_reset_tb;
                     u_core.mac_start !== 1'b0 || u_core.tap_request_valid !== 1'b0 ||
                     u_core.sram_cen !== 1'b1 || in_ready !== 1'b0 ||
                     {out_valid4, out_valid3, out_valid2, out_valid1} !== 4'd0 ||
-                    out_addr1 !== 12'd4095 || out_data1 !== held_data ||
-                    start_count != 4096 || result_count != 4096 || output_count != 4096)
+                    out_addr1 !== 12'd4092 || out_data1 !== held_data ||
+                    start_count != 1024 || result_count != 1024 || output_count != 4096)
                     $fatal(1, "DONE must hold finish/data and remain idle after reset recovery");
             end
             recovered_images = recovered_images + 1;
@@ -3056,7 +3157,7 @@ module integrated_reset_tb;
         for (scenario = 1; scenario <= 6; scenario = scenario + 1) begin
             reset_and_check;
             load_reset_pattern(scenario);
-            interrupt_phase = (scenario - 1) % 5;
+            interrupt_phase = (scenario - 1) % 6;
             wait_for_interrupt(interrupt_phase);
             reset_and_check;
             load_reset_pattern(7 - scenario);
@@ -3064,10 +3165,10 @@ module integrated_reset_tb;
         end
         if (recovered_images != 6)
             $fatal(1, "Reset recovery did not cover all six modes");
-        if (overlapping_cycles == 0)
-            $fatal(1, "No simultaneous request/pixel/product activity observed");
-        $display("PASS: II=1 tap requests, independently checked pixel/weight/last/products/sums, %0d overlapping cycles", overlapping_cycles);
-        $display("PASS: integrated asynchronous reset, six mode-changing reloads, SRAM wait/MAC partial sum/point boundary/finalization/product-stage interruptions, 24576 recovered golden outputs, no internal force");
+        if (overlapping_cycles == 0 || prefetch_overlaps == 0)
+            $fatal(1, "No overlapped reader or MAC pipeline activity observed");
+        $display("PASS: four-lane pixel/weight/last/product/sum checks, stress=%0d, II=1 tile and MAC issues, %0d MAC and %0d prefetch overlapping cycles", STRESS_ARITHMETIC, overlapping_cycles, prefetch_overlaps);
+        $display("PASS: integrated asynchronous reset, six mode-changing reloads, tile-read/partial-sum/group-boundary/finalization/product/tile-ready interruptions, 24576 four-port golden outputs, no duplicate/missing address, no internal force");
         $finish;
     end
 

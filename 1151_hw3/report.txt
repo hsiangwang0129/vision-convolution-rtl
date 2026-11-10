@@ -1,12 +1,12 @@
-student ID:  
+student ID: R15921086
 
 Clock Period: 5.2 (ns)
 
-Execution cycles for tb1: 162320
-Execution cycles for tb2: 162320
-Execution cycles for tb3: 274472
-Execution cycles for tb4: 274480
-Execution cycles for tb5: 418384
-Execution cycles for tb6: 418384
+Execution cycles for tb1: 38920
+Execution cycles for tb2: 38920
+Execution cycles for tb3: 56328
+Execution cycles for tb4: 56336
+Execution cycles for tb5: 77832
+Execution cycles for tb6: 77832
 
-Area: 178546.428143 (um^2)
+Area: 243288.658656 (um^2)

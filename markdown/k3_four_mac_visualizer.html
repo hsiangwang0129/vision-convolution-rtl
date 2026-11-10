@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>K3 四路 MAC｜完整 9 項運算</title>
+<style>
+:root{color-scheme:light;--ink:#172b29;--muted:#5e706c;--line:#d6e0dc;--paper:#fff;--accent:#087f72;--m0:#087f72;--m1:#2869b7;--m2:#b34f29;--m3:#a63f75;--soft:#f0f5f2}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#fafcfb;background-image:linear-gradient(#e7efeb66 1px,transparent 1px);background-size:100% 32px;font-family:"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;letter-spacing:0;font-size:14px;line-height:1.55}button,input,select{font:inherit}button,select{cursor:pointer}button:disabled{opacity:.4;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #e6b849;outline-offset:3px}button{color:var(--ink);background:white;border:1px solid var(--line);border-radius:5px;padding:7px 12px;min-height:38px}button:hover:not(:disabled){background:var(--soft)}button.primary{background:var(--accent);border-color:var(--accent);color:white}a{color:var(--accent)}h1,h2,h3,p{margin:0}h1{font-family:"Songti TC","Noto Serif TC",serif;font-size:30px;font-weight:700;line-height:1.25}h2{font-size:19px}h3{font-size:16px}.shell{max-width:1536px;margin:auto;padding:28px 28px 48px}.eyebrow{font-size:12px;color:var(--accent);font-weight:700;margin-bottom:8px}.header{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:20px}.header p{color:var(--muted);margin-top:8px}.header a{white-space:nowrap;font-size:13px}.claim{border-left:4px solid var(--accent);padding:10px 16px;background:#eaf5ef;margin-bottom:20px;font-size:15px}.claim strong{font-weight:700}.controls{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:#fff;padding:16px 0}.control-row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.control-row+.control-row{margin-top:12px}.group-field{display:flex;align-items:center;gap:7px;font-size:13px}.group-field input{width:64px}.group-field input,.group-field select,select.speed{height:38px;border:1px solid var(--line);border-radius:4px;background:white;padding:4px 8px;color:var(--ink)}.playback{display:flex;gap:6px;flex-wrap:wrap}.cycle-count{font:700 19px "SFMono-Regular",Consolas,monospace;min-width:100px}.slider{flex:1;min-width:140px;accent-color:var(--accent)}.stages{display:flex;gap:0;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-top:14px}.stages button{border:0;border-bottom:3px solid transparent;border-radius:0;font-size:12px;color:var(--muted);padding:8px 11px;background:transparent}.stages button.active{border-bottom-color:var(--accent);color:var(--accent);font-weight:700}.status{display:grid;grid-template-columns:1fr auto;gap:12px;align-items:center;padding:16px 0}.status h2{font-size:19px}.status p{color:var(--muted);margin-top:5px}.counts{display:flex;gap:20px;font-size:12px;color:var(--muted);white-space:nowrap}.counts b{display:block;color:var(--ink);font:700 19px "SFMono-Regular",Consolas,monospace}.sources{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.65fr) minmax(0,1fr);gap:28px;padding:20px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}.section-title{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:12px}.section-title span,.subtle{font-size:12px;color:var(--muted)}.tile{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px}.source-cell{position:relative;min-width:0;min-height:69px;padding:6px 2px;background:#fff;text-align:center;border:1px dashed #c4cfca;border-radius:3px;opacity:.55}.source-cell.loaded{opacity:1;border-style:solid;background:#e6f3eb}.source-cell.reading{outline:2px solid #ba8c19;outline-offset:0;opacity:1}.source-cell.writing{border:2px solid var(--accent);padding:5px 1px}.source-cell.selected{box-shadow:inset 0 0 0 2px #a63f75;opacity:1}.source-cell b{display:block;font:700 15px "SFMono-Regular",Consolas,monospace}.source-cell small{display:block;font-size:10px;white-space:nowrap}.source-cell .value{font-size:12px}.kernel{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.weight{border:1px solid var(--line);background:white;text-align:center;padding:7px 3px;min-height:69px;border-radius:3px}.weight b{display:block;font:700 18px "SFMono-Regular",Consolas,monospace}.weight small{font-size:11px;color:var(--muted)}.weight.current{background:var(--ink);color:white}.weight.current small{color:#d5eee4}.image-context{display:flex;gap:14px;align-items:center}.image-context canvas{display:block;width:128px;height:128px;image-rendering:pixelated;border:1px solid var(--line)}.image-meta{font-size:12px;min-width:0}.image-meta p{margin-bottom:6px}.legend{display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--muted);margin-top:10px}.legend span::before{content:"";display:inline-block;width:8px;height:8px;margin-right:5px;background:var(--legend-color,#d6e0dc)}.pipeline{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}.pipe-stage{border-left:2px solid var(--line);padding-left:10px;min-width:0}.pipe-stage strong{display:block;font-size:13px}.pipe-stage span{display:block;font-size:12px;color:var(--muted);overflow-wrap:anywhere}.lanes-section{padding:24px 0}.lanes-section>.section-title{margin-bottom:14px}.lanes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}.lane{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--lane);border-radius:6px;overflow:hidden;min-width:0}.lane-head{padding:12px 12px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px}.lane-head h3{color:var(--lane)}.lane-head span{font-size:12px;white-space:nowrap}.window{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:0 10px 10px}.term{position:relative;min-width:0;height:112px;border:1px solid #e2e8e4;background:#fafcfb;border-radius:3px;padding:5px 2px;text-align:center;display:flex;flex-direction:column;justify-content:center;gap:2px}.term .owner{font-size:10px;color:var(--lane);font-weight:700}.term .pixel{font-size:13px;font-weight:700}.term .position{font-size:10px;color:var(--muted)}.term .equation{font:11px "SFMono-Regular",Consolas,monospace;white-space:nowrap}.term .term-state{font-size:10px;color:var(--muted)}.term.issued{background:#fff8e4;border-color:#dbc784}.term.done{background:color-mix(in srgb,var(--lane) 7%,white);border-color:color-mix(in srgb,var(--lane) 30%,white)}.term.current{outline:2px solid var(--lane);outline-offset:-2px}.term.reused{box-shadow:inset 0 0 0 2px #a63f75}.lane-sum{border-top:1px solid var(--line);padding:10px 12px}.sum-top{display:flex;justify-content:space-between;gap:8px;font-size:12px}.sum-top b{font:700 19px "SFMono-Regular",Consolas,monospace;color:var(--lane)}progress{display:block;width:100%;height:5px;accent-color:var(--lane);margin-top:8px}.lane-result{margin-top:8px;font-size:12px;display:flex;justify-content:space-between;gap:8px}.lane-result b{font:700 16px "SFMono-Regular",Consolas,monospace}.output-section{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:20px 0}.output-map{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.output-item{border-left:3px solid var(--lane);padding:8px 10px;background:#fff;min-width:0}.output-item strong{display:block;color:var(--lane);font-size:13px}.output-item code{font-size:12px;display:block;overflow-wrap:anywhere}.output-item .stored-value{font-size:22px;font-weight:700}.next-note{font-size:12px;color:var(--muted);margin-top:12px}.ledger-section{padding:24px 0 0}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;font-size:12px;min-width:670px;background:#fff}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap}th{background:var(--soft);font-size:11px;color:var(--muted)}td.mac{color:var(--lane)}tr.live{background:#fff6d8}tr.finished{background:#f0f7f2}td small{color:var(--muted);margin-left:5px}.footnotes{font-size:12px;color:var(--muted);border-top:1px solid var(--line);margin-top:24px;padding-top:14px;display:grid;gap:6px}.mono,code{font-family:"SFMono-Regular",Consolas,monospace}button.selected{background:#e8f4ec;border-color:var(--accent)}@media(min-width:1000px){.lane{animation:appear .35s ease both}.lane:nth-child(2){animation-delay:.06s}.lane:nth-child(3){animation-delay:.12s}.lane:nth-child(4){animation-delay:.18s}}@keyframes appear{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}@media(max-width:1190px){.lanes{grid-template-columns:repeat(2,minmax(0,1fr))}.sources{grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr)}.context-section{grid-column:1/-1}.image-context canvas{width:96px;height:96px}.term{height:108px}}@media(max-width:650px){.shell{padding:20px 14px 32px}h1{font-size:25px}.header{align-items:flex-start}.header a{font-size:11px}.header p{font-size:12px}.claim{font-size:13px}.sources{grid-template-columns:minmax(0,1fr);gap:20px}.context-section{grid-column:auto}.kernel{max-width:260px}.lanes{grid-template-columns:minmax(0,1fr)}.status{grid-template-columns:1fr}.counts{gap:26px}.pipeline{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.output-map{grid-template-columns:repeat(2,minmax(0,1fr))}.term{height:108px}.term .equation{font-size:12px}.term .pixel{font-size:15px}.term .position{font-size:11px}.group-field{font-size:12px}.section-title{flex-wrap:wrap}.stages button{padding:8px 9px}.control-row{gap:9px}.playback button{padding:7px 10px}}@media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="header"><div><div class="eyebrow">CVSD HW3 / DATA PARALLELISM</div><h1>K3 四路 MAC，完整九項運算</h1><p>四個相鄰 output，各自完成一整個 3×3 convolution。</p></div><a href="optimize_02_pixel_reuse_parallel_mac.md">方案二筆記 ↗</a></header>
+  <div class="claim"><strong>一個 output 的 9 項，全由同一個 MAC 算。</strong> 四路共用 weight 與 tile，不共用 sum；最後按地址放回圖片，不把四個 sum 相加。</div>
+  <section class="controls" aria-label="運算播放控制">
+    <div class="control-row">
+      <label class="group-field">Output row <input id="row" type="number" min="0" max="63" value="10"></label>
+      <label class="group-field">Base col <select id="col" aria-label="本組起始欄"></select></label>
+      <button id="next-group">下一組</button>
+      <div class="playback"><button id="reset">重設</button><button id="previous">上一步</button><button id="play" class="primary">播放</button><button id="next">下一步</button></div>
+      <label class="group-field">速度 <select id="speed" class="speed"><option value="1000">1×</option><option value="500" selected>2×</option><option value="200">5×</option></select></label>
+    </div>
+    <div class="control-row"><output id="cycle" class="cycle-count">C00 / 33</output><input id="timeline" class="slider" type="range" min="0" max="33" value="0" aria-label="本組正緣 C0 到 C33"></div>
+    <nav class="stages" aria-label="管線階段"><button data-jump="0">C0 啟動</button><button data-jump="1">C1 讀 tile</button><button data-jump="22">C22 四路乘法</button><button data-jump="31">C31 最後累加</button><button data-jump="32">C32 Rounding</button><button data-jump="33">C33 四埠輸出</button></nav>
+  </section>
+  <section class="status" aria-live="polite"><div><h2 id="event-title"></h2><p id="event-detail"></p></div><div class="counts"><div>Tile 收齊<b id="read-count"></b></div><div>每路已發送<b id="issue-count"></b></div><div>每路已累加<b id="sum-count"></b></div></div></section>
+  <section class="sources">
+    <div><div class="section-title"><h2>來源 tile · 3×6</h2><span>18 個位置 → 36 次使用</span></div><div id="tile" class="tile"></div><div class="legend"><span style="--legend-color:#bc8d1c">SRAM 正在讀</span><span style="--legend-color:#087f72">已寫入 buffer</span><span style="--legend-color:#a63f75">同一來源 pixel</span></div><p id="reuse-note" class="subtle" style="margin-top:8px"></p></div>
+    <div><div class="section-title"><h2>共用 kernel · W8</h2><span>raw weight / 128</span></div><div id="kernel" class="kernel"></div></div>
+    <div class="context-section"><div class="section-title"><h2>64×64 圖片位置</h2><span id="group-number"></span></div><div class="image-context"><canvas id="image" width="256" height="256" role="img" aria-label="64乘64範例影像，金色框為來源tile，彩色為四個output位置"></canvas><div class="image-meta"><p id="group-position"></p><p>金色框：來源 tile<br>四種顏色：四個 output</p><p>Padding 越界位置＝0</p></div></div></div>
+  </section>
+  <section class="pipeline" aria-label="當拍硬體活動"><div class="pipe-stage"><strong>單埠 SRAM</strong><span id="pipe-read"></span></div><div class="pipe-stage"><strong>Tile buffer 寫入</strong><span id="pipe-write"></span></div><div class="pipe-stage"><strong>四路 product REG</strong><span id="pipe-product"></span></div><div class="pipe-stage"><strong>四路 sum REG</strong><span id="pipe-sum"></span></div></section>
+  <section class="lanes-section"><div class="section-title"><h2>四個 output，各自完整的 9 個元素</h2><span>4 個完整 3×3 · 36 次乘法 · 4 個獨立 sum</span></div><div id="lanes" class="lanes"></div></section>
+  <section class="output-section"><div class="section-title"><h2>依地址組回圖片，不合併 sum</h2><span id="output-state"></span></div><div id="outputs" class="output-map"></div><p id="next-note" class="next-note"></p></section>
+  <section class="ledger-section"><div class="section-title"><h2>九項發送順序 · 四路同拍</h2><span>每列共用一個 weight；四欄各進自己的 sum</span></div><div class="table-wrap" tabindex="0" aria-label="九項乘法順序表，可水平捲動"><table><thead><tr><th>乘法 → 累加</th><th>Weight</th><th>MAC0 → O0</th><th>MAC1 → O1</th><th>MAC2 → O2</th><th>MAC3 → O3</th></tr></thead><tbody id="ledger"></tbody></table></div></section>
+  <footer class="footnotes"><p>時序基準：本組 mac_start 的正緣為 C0，顯示各正緣後的狀態。C1～C18 接受讀取請求、C4～C21 寫入 tile；C22～C30 暫存乘積、C23～C31 累加；C32 存入 rounding 結果，C33 輸出。適用目前「先載入、再計算」的 RTL。</p><p>數值為可重現的示例像素與 W8 權重，不是官方 pattern。raw sum 以 128 縮放，四捨五入後 clamp 至 0～255。四埠地址＝row×64＋col＋lane；每組前進四欄，列尾換列。</p><p>目前每組完整重讀 tile，尚未做跨組保留像素或雙 buffer。圖中 18 個位置包含 padding；越界請求由 reader 補零，不啟用 SRAM。</p></footer>
+</main>
+<script>
+'use strict';
+const weights = [16,-8,24,32,64,-16,8,40,16];
+const colors = ['#087f72','#2869b7','#b34f29','#a63f75'];
+const byId = id => document.getElementById(id);
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+let cycle = 0;
+let row = 10;
+let col = 8;
+let timer = null;
+let selectedPixel = null;
+const pixel = (sourceRow, sourceCol) => sourceRow < 0 || sourceRow > 63 || sourceCol < 0 || sourceCol > 63 ? 0 : (sourceRow * 17 + sourceCol * 11 + 23) % 180 + 30;
+function term(lane, tap) {
+  const tileRow = Math.floor(tap / 3);
+  const tileCol = tap % 3 + lane;
+  const sourceRow = row - 1 + tileRow;
+  const sourceCol = col - 1 + tileCol;
+  const name = 'pqr'[tileRow] + tileCol;
+  const value = pixel(sourceRow, sourceCol);
+  return { tileRow, tileCol, sourceRow, sourceCol, name, value, product: value * weights[tap], padding: sourceRow < 0 || sourceRow > 63 || sourceCol < 0 || sourceCol > 63 };
+}
+function stateAt(edge) {
+  return { requested: clamp(edge,0,18), stored: clamp(edge-3,0,18), issued: clamp(edge-21,0,9), accumulated: clamp(edge-22,0,9), finalized: edge >= 32, valid: edge === 33 };
+}
+function sumFor(lane, count) {
+  let total = 0;
+  for (let tap = 0; tap < count; tap++) total += term(lane,tap).product;
+  return total;
+}
+const rounded = total => clamp(total < 0 ? -Math.floor((-total+64)/128) : Math.floor((total+64)/128),0,255);
+function sourceLabel(index) { return 'pqr'[Math.floor(index/6)] + index%6; }
+function coordinate(sourceRow, sourceCol) { return '(' + sourceRow + ',' + sourceCol + ')'; }
+function activeRead() { return cycle >= 2 && cycle <= 19 ? cycle-2 : -1; }
+function activeWrite() { return cycle >= 4 && cycle <= 21 ? cycle-4 : -1; }
+function activeTap() { return cycle >= 22 && cycle <= 30 ? cycle-22 : -1; }
+function selectedMatch(info) { return selectedPixel !== null && info.tileRow*6+info.tileCol === selectedPixel; }
+function drawImage() {
+  const canvas = byId('image');
+  const context = canvas.getContext('2d');
+  for (let sourceRow=0; sourceRow<64; sourceRow++) {
+    for (let sourceCol=0; sourceCol<64; sourceCol++) {
+      const value=pixel(sourceRow,sourceCol);
+      context.fillStyle='rgb('+value+','+value+','+value+')';
+      context.fillRect(sourceCol*4,sourceRow*4,4,4);
+    }
+  }
+  context.strokeStyle='#e7b626';context.lineWidth=2;
+  context.strokeRect((col-1)*4,(row-1)*4,24,12);
+  for(let lane=0;lane<4;lane++) {context.fillStyle=colors[lane];context.fillRect((col+lane)*4,row*4,4,4);}
+}
+function build() {
+  byId('tile').innerHTML=Array.from({length:18},(_,index)=>{
+    const sourceRow=row-1+Math.floor(index/6),sourceCol=col-1+index%6;
+    const outside=sourceRow<0||sourceRow>63||sourceCol<0||sourceCol>63;
+    return '<button class="source-cell" data-source="'+index+'" title="'+sourceLabel(index)+' '+coordinate(sourceRow,sourceCol)+'，值 '+pixel(sourceRow,sourceCol)+'" aria-pressed="false"><b>'+sourceLabel(index)+'</b><small>'+coordinate(sourceRow,sourceCol)+'</small><span class="value">'+pixel(sourceRow,sourceCol)+(outside?' · PAD':'')+'</span></button>';
+  }).join('');
+  byId('kernel').innerHTML=weights.map((weight,tap)=>'<div class="weight" data-weight="'+tap+'"><small>w'+tap+' · ['+Math.floor(tap/3)+','+tap%3+']</small><b>'+weight+'</b></div>').join('');
+  byId('lanes').innerHTML=Array.from({length:4},(_,lane)=>'<article class="lane" style="--lane:'+colors[lane]+'" data-lane="'+lane+'"><header class="lane-head"><h3>MAC'+lane+' → O'+lane+'</h3><span>output '+coordinate(row,col+lane)+'</span></header><div class="window">'+Array.from({length:9},(_,tap)=>{
+    const info=term(lane,tap);
+    return '<button class="term" data-lane="'+lane+'" data-tap="'+tap+'" title="MAC'+lane+' 的第 '+(tap+1)+' 項：'+info.name+' × w'+tap+'"><span class="owner">MAC'+lane+' · 項 '+(tap+1)+'/9</span><span class="pixel">'+info.name+' × w'+tap+'</span><span class="position">'+coordinate(info.sourceRow,info.sourceCol)+(info.padding?' PAD':'')+'</span><span class="equation">'+info.value+' × ('+weights[tap]+')</span><span class="term-state"></span></button>';
+  }).join('')+'</div><div class="lane-sum"><div class="sum-top"><span>sum'+lane+' · <span class="acc-count">0</span>/9 項</span><b class="sum-value">0</b></div><progress max="9" value="0" aria-label="MAC'+lane+' 已累加項數"></progress><div class="lane-result"><span>round /128 → clamp</span><b class="result-value">—</b></div></div></article>').join('');
+  byId('outputs').innerHTML=Array.from({length:4},(_,lane)=>'<div class="output-item" style="--lane:'+colors[lane]+'" data-output="'+lane+'"><strong>MAC'+lane+' → port'+(lane+1)+'</strong><code>out_mem['+(row*64+col+lane)+']</code><span class="stored-value">—</span><code>output '+coordinate(row,col+lane)+'</code></div>').join('');
+  byId('ledger').innerHTML=weights.map((weight,tap)=>'<tr data-ledger="'+tap+'"><td class="mono">C'+(22+tap)+' → C'+(23+tap)+'</td><td>w'+tap+' = '+weight+'</td>'+Array.from({length:4},(_,lane)=>{
+    const info=term(lane,tap);
+    return '<td class="mac" style="--lane:'+colors[lane]+'">'+info.name+' × w'+tap+'<small>= '+info.product+'</small></td>';
+  }).join('')+'</tr>').join('');
+  byId('group-number').textContent='第 '+(row*16+col/4+1)+' / 1024 組';
+  byId('group-position').textContent='Output '+coordinate(row,col)+'～'+coordinate(row,col+3);
+  drawImage();render();
+}
+function render() {
+  const state=stateAt(cycle), tap=activeTap(), read=activeRead(), write=activeWrite();
+  byId('timeline').value=cycle;
+  byId('cycle').textContent='C'+String(cycle).padStart(2,'0')+' / 33';
+  byId('read-count').textContent=state.stored+' / 18';
+  byId('issue-count').textContent=state.issued+' / 9';
+  byId('sum-count').textContent=state.accumulated+' / 9';
+  let title='', detail='';
+  if(cycle===0){title='C0 · 本組啟動，四個 sum 歸零';detail='四路各接一個 output；接下來先載入完整 3×6 tile。';}
+  else if(cycle<=21){title='C'+cycle+' · Tile 載入 '+state.stored+'/18';detail='已接受 '+state.requested+' 個請求；四路 MAC 尚未開始。'+(cycle===21?'最後一個 pixel 已存入，tile_ready = 1。':'SRAM 回應與 buffer 寫入沿管線依序前進。');}
+  else if(cycle<=30){title='C'+cycle+' · 四路一起暫存第 '+(tap+1)+'/9 項乘積';detail='共用 w'+tap+' = '+weights[tap]+'；'+(tap===0?'本拍只有乘積，sum 尚未更新。':'同拍將上一項 w'+(tap-1)+' 的四個乘積，各自加進 sum0～3。');}
+  else if(cycle===31){title='C31 · 四路累加第 9 項，sum 全部完成';detail='最後的 w8 乘積已加入各自的 sum；不再發送新乘法。';}
+  else if(cycle===32){title='C32 · 四路各自 rounding 與 clamp';detail='lane_result[0..3] 存好四個完整 output；還沒送到外部埠。';}
+  else{title='C33 · 四埠同時送出四個完整 output';detail='valid1～4 = 1；接收端用各自的地址存回圖片，不相加。';}
+  byId('event-title').textContent=title;byId('event-detail').textContent=detail;
+  document.querySelectorAll('[data-jump]').forEach(button=>{
+    const start=Number(button.dataset.jump), end=start===0?0:start===1?21:start===22?30:start;
+    const current=cycle>=start&&cycle<=end;
+    button.classList.toggle('active',current);button.setAttribute('aria-current',current?'step':'false');
+  });
+  document.querySelectorAll('[data-source]').forEach(cell=>{
+    const index=Number(cell.dataset.source);
+    cell.classList.toggle('loaded',index<state.stored);cell.classList.toggle('reading',index===read);cell.classList.toggle('writing',index===write);cell.classList.toggle('selected',index===selectedPixel);cell.setAttribute('aria-pressed',String(index===selectedPixel));
+  });
+  document.querySelectorAll('[data-weight]').forEach(cell=>cell.classList.toggle('current',Number(cell.dataset.weight)===tap));
+  document.querySelectorAll('.term').forEach(cell=>{
+    const lane=Number(cell.dataset.lane), index=Number(cell.dataset.tap), info=term(lane,index);
+    cell.classList.toggle('issued',index<state.issued&&index>=state.accumulated);cell.classList.toggle('done',index<state.accumulated);cell.classList.toggle('current',index===tap);cell.classList.toggle('reused',selectedMatch(info));
+    cell.querySelector('.term-state').textContent=index<state.accumulated?'已加 '+info.product:index<state.issued?'product = '+info.product:'尚未發送';
+  });
+  document.querySelectorAll('.lane').forEach(card=>{
+    const lane=Number(card.dataset.lane);
+    card.querySelector('.acc-count').textContent=state.accumulated;
+    card.querySelector('.sum-value').textContent=sumFor(lane,state.accumulated);
+    card.querySelector('progress').value=state.accumulated;
+    card.querySelector('.result-value').textContent=state.finalized?rounded(sumFor(lane,9)):'—';
+  });
+  document.querySelectorAll('[data-output]').forEach(cell=>{cell.querySelector('.stored-value').textContent=state.valid?rounded(sumFor(Number(cell.dataset.output),9)):'—';});
+  document.querySelectorAll('[data-ledger]').forEach(line=>{const index=Number(line.dataset.ledger);line.classList.toggle('live',index===tap);line.classList.toggle('finished',index<state.accumulated);});
+  byId('pipe-read').textContent=read<0?'未啟用':sourceLabel(read)+(pixel(row-1+Math.floor(read/6),col-1+read%6)===0?' · padding 補零，不讀 SRAM':' · 讀取 '+coordinate(row-1+Math.floor(read/6),col-1+read%6));
+  byId('pipe-write').textContent=write<0?'本拍無寫入':sourceLabel(write)+' → tile_mem['+(Math.floor(write/6)*8+write%6)+']';
+  byId('pipe-product').textContent=tap<0?'本拍無新乘積':'w'+tap+'：'+Array.from({length:4},(_,lane)=>term(lane,tap).name).join(' / ');
+  byId('pipe-sum').textContent=cycle>=23&&cycle<=31?'四路各加入 w'+(cycle-23)+' 的乘積':cycle===0?'四路清零':cycle===32?'四路 round_and_clamp':cycle===33?'四個結果送至 port1～4':'保持原值';
+  byId('output-state').textContent=state.valid?'valid1～4 = 1':'valid1～4 = 0';
+  const last=row===63&&col===60, nextRow=col===60?row+1:row, nextCol=col===60?0:col+4;
+  byId('next-note').textContent=last?'最後一組：地址 4092～4095；C33 輸出後，下一拍 finish = 1。':'下一組：MAC0～3 重複使用，改算 output '+coordinate(nextRow,nextCol)+'～'+coordinate(nextRow,nextCol+3)+'；四個 sum 重新歸零。';
+  byId('previous').disabled=cycle===0;byId('next').disabled=cycle===33;byId('next-group').disabled=last;
+  if(selectedPixel===null){byId('reuse-note').textContent='每個來源 pixel 只載入一次；p2 會供應 O2 的第 1 項、O1 的第 2 項、O0 的第 3 項。';}
+  else{
+    const uses=[];
+    for(let lane=0;lane<4;lane++) for(let index=0;index<9;index++) if(selectedMatch(term(lane,index))) uses.push('MAC'+lane+' 第'+(index+1)+'項 / w'+index);
+    byId('reuse-note').textContent=sourceLabel(selectedPixel)+' 的所有用途：'+uses.join('；')+'。重用 pixel，不重用乘積。';
+  }
+  if(cycle===33)stop();
+}
+function stop(){if(timer!==null)clearInterval(timer);timer=null;byId('play').textContent='播放';byId('play').setAttribute('aria-pressed','false');}
+function play(){if(timer!==null){stop();return;}if(cycle===33)cycle=0;byId('play').textContent='暫停';byId('play').setAttribute('aria-pressed','true');render();timer=setInterval(()=>{cycle++;render();},Number(byId('speed').value));}
+function seek(edge){stop();cycle=clamp(Number(edge),0,33);render();}
+function changeGroup(nextRow,nextCol){stop();row=clamp(Math.trunc(nextRow)||0,0,63);col=clamp(Math.trunc(nextCol/4)*4||0,0,60);cycle=0;selectedPixel=null;byId('row').value=row;byId('col').value=col;build();}
+for(let base=0;base<=60;base+=4)byId('col').add(new Option(String(base),String(base)));byId('col').value=8;
+byId('play').addEventListener('click',play);
+byId('previous').addEventListener('click',()=>seek(cycle-1));
+byId('next').addEventListener('click',()=>seek(cycle+1));
+byId('reset').addEventListener('click',()=>{selectedPixel=null;seek(0);});
+byId('timeline').addEventListener('input',event=>seek(event.target.value));
+byId('row').addEventListener('change',event=>changeGroup(Number(event.target.value),col));
+byId('col').addEventListener('change',event=>changeGroup(row,Number(event.target.value)));
+byId('next-group').addEventListener('click',()=>{if(row!==63||col!==60)changeGroup(col===60?row+1:row,col===60?0:col+4);});
+byId('speed').addEventListener('change',()=>{if(timer!==null){stop();play();}});
+document.querySelectorAll('[data-jump]').forEach(button=>button.addEventListener('click',()=>seek(button.dataset.jump)));
+byId('tile').addEventListener('click',event=>{const cell=event.target.closest('[data-source]');if(cell){selectedPixel=selectedPixel===Number(cell.dataset.source)?null:Number(cell.dataset.source);render();}});
+byId('lanes').addEventListener('click',event=>{const cell=event.target.closest('.term');if(cell){const info=term(Number(cell.dataset.lane),Number(cell.dataset.tap));selectedPixel=info.tileRow*6+info.tileCol;seek(22+Number(cell.dataset.tap));}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
+build();
+</script>
+</body>
+</html>
